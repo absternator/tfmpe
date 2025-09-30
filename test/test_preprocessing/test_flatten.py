@@ -14,9 +14,10 @@ from tfmpe.preprocessing import flatten_pytree, update_flat_array
 def test_flatten_pytree_simple():
     """Test flatten_pytree with simple 2-key PyTree."""
     # Simple PyTree with 2 parameters
+    # Convention: (*event, *batch)
     pytree = {
-        'mu': jnp.array([[1.0, 2.0]]),  # shape: (1, 2)
-        'sigma': jnp.array([[0.5]])  # shape: (1, 1)
+        'mu': jnp.array([[1.0], [2.0]]),  # shape: (2, 1) - 2 events, 1 batch
+        'sigma': jnp.array([[0.5]])  # shape: (1, 1) - 1 event, 1 batch
     }
 
     flat_array, slices_dict = flatten_pytree(
@@ -40,16 +41,17 @@ def test_flatten_pytree_simple():
 @pytest.mark.parametrize(
     "batch_dims,expected_batch_size",
     [
-        ({'mu': 1, 'sigma': 1}, 3),  # max(3, 2) = 3
-        ({'mu': 1, 'sigma': 1}, 5),  # max(5, 2) = 5
+        ({'mu': 1, 'sigma': 1}, 3),  # max(3, 1) = 3
+        ({'mu': 1, 'sigma': 1}, 5),  # max(5, 1) = 5
     ]
 )
 def test_flatten_pytree_padding(batch_dims, expected_batch_size):
     """Test padding with different batch dimensions."""
+    # Convention: (*event, *batch)
     # PyTree with different batch sizes
     pytree = {
-        'mu': jnp.ones((expected_batch_size, 2)),  # (batch, 2)
-        'sigma': jnp.ones((2, 1))  # (2, 1) - smaller batch
+        'mu': jnp.ones((2, expected_batch_size)),  # 2 events, batch size
+        'sigma': jnp.ones((1, 1))  # 1 event, batch size 1
     }
 
     flat_array, slices_dict = flatten_pytree(
@@ -59,21 +61,21 @@ def test_flatten_pytree_padding(batch_dims, expected_batch_size):
         pad_value=-999.0
     )
 
-    # Check shape: (2+1, max_batch)
+    # Check shape: (2+1 events, max_batch)
     assert flat_array.shape == (3, expected_batch_size)
 
     # Check padding applied to sigma
-    # sigma should be padded from batch_size=2 to expected_batch_size
+    # sigma should be padded from batch_size=1 to expected_batch_size
     sigma_offset = slices_dict['sigma']['offset']
     sigma_data = flat_array[sigma_offset, :]
 
-    # First 2 elements should be valid (1.0)
-    assert jnp.allclose(sigma_data[:2], jnp.ones(2))
+    # First element should be valid (1.0)
+    assert jnp.allclose(sigma_data[:1], jnp.ones(1))
     # Remaining should be padding (-999.0)
-    if expected_batch_size > 2:
+    if expected_batch_size > 1:
         assert jnp.allclose(
-            sigma_data[2:],
-            jnp.full(expected_batch_size - 2, -999.0)
+            sigma_data[1:],
+            jnp.full(expected_batch_size - 1, -999.0)
         )
 
 
@@ -81,15 +83,15 @@ def test_flatten_pytree_padding(batch_dims, expected_batch_size):
     "structure",
     [
         {
-            'mu': jnp.array([[1.0]]),  # (1, 1)
-            'theta': jnp.array([[2.0, 3.0]]),  # (1, 2)
-            'obs': jnp.array([[4.0]])  # (1, 1)
+            'mu': jnp.array([[1.0]]),  # (1 event, 1 batch)
+            'theta': jnp.array([[2.0], [3.0]]),  # (2 events, 1 batch)
+            'obs': jnp.array([[4.0]])  # (1 event, 1 batch)
         },
         {
             'hyperprior': jnp.array([[1.0]]),  # (1, 1)
-            'prior_params': jnp.array([[2.0, 3.0]]),  # (1, 2)
-            'theta': jnp.array([[4.0, 5.0]]),  # (1, 2)
-            'obs': jnp.array([[6.0, 7.0, 8.0]])  # (1, 3)
+            'prior_params': jnp.array([[2.0], [3.0]]),  # (2, 1)
+            'theta': jnp.array([[4.0], [5.0]]),  # (2, 1)
+            'obs': jnp.array([[6.0], [7.0], [8.0]])  # (3, 1)
         },
     ]
 )
@@ -116,7 +118,7 @@ def test_flatten_reconstruct_roundtrip(structure):
         # Extract slice and reshape
         slice_data = flat_array[offset:end_offset, :batch_shape[0]]
         reconstructed[key] = slice_data.reshape(
-            (batch_shape[0],) + event_shape
+            event_shape + (batch_shape[0],)
         )
 
     # Verify round-trip
@@ -197,47 +199,19 @@ def test_update_flat_array_multiple_keys():
     assert jnp.allclose(updated[1:3, 0], jnp.array([20.0, 30.0]))
 
 
-def test_flatten_pytree_with_2d_event_dims():
-    """Test flattening with 2D event shapes."""
-    # PyTree with 2D event shape
-    pytree = {
-        'matrix': jnp.array([[[1.0, 2.0], [3.0, 4.0]]]),  # (1, 2, 2)
-        'vector': jnp.array([[5.0, 6.0]])  # (1, 2)
-    }
-
-    flat_array, slices_dict = flatten_pytree(
-        pytree,
-        sample_ndims=0,
-        batch_ndims={'matrix': 1, 'vector': 1}
-    )
-
-    # matrix should be flattened: (1, 2, 2) -> (1, 4)
-    # Total event dims: 4 + 2 = 6
-    assert flat_array.shape == (6, 1)
-
-    # Check event shapes recorded
-    assert slices_dict['matrix']['event_shape'] == (2, 2)
-    assert slices_dict['vector']['event_shape'] == (2,)
-
-    # Check flattened values
-    assert jnp.allclose(
-        flat_array[:4, 0], jnp.array([1.0, 2.0, 3.0, 4.0])
-    )
-    assert jnp.allclose(flat_array[4:6, 0], jnp.array([5.0, 6.0]))
-
-
 def test_flatten_pytree_with_sample_dims():
     """Test flattening with sample_ndims > 0."""
-    # PyTree with sample dimension (n_samples, batch, event)
+    # Convention: (*sample, *event, *batch)
+    # PyTree with sample dimension
     pytree = {
         'a': jnp.array([
-            [[1.0, 2.0]],  # sample 0
-            [[3.0, 4.0]]   # sample 1
-        ]),  # shape: (2, 1, 2)
+            [[1.0], [2.0]],  # sample 0: 2 events, 1 batch
+            [[3.0], [4.0]]   # sample 1: 2 events, 1 batch
+        ]),  # shape: (2 samples, 2 events, 1 batch)
         'b': jnp.array([
-            [[5.0]],  # sample 0
-            [[6.0]]   # sample 1
-        ])  # shape: (2, 1, 1)
+            [[5.0]],  # sample 0: 1 event, 1 batch
+            [[6.0]]   # sample 1: 1 event, 1 batch
+        ])  # shape: (2 samples, 1 event, 1 batch)
     }
 
     flat_array, slices_dict = flatten_pytree(

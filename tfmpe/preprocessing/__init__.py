@@ -6,6 +6,11 @@ from tfmpe.preprocessing.reconstruct import (
     decode_pytree,
     decode_pytree_keys,
 )
+from tfmpe.preprocessing.masks import (
+    build_cross_attention_mask,
+    build_padding_mask,
+    build_self_attention_mask,
+)
 
 __all__ = [
     "flatten_pytree",
@@ -13,4 +18,7 @@ __all__ = [
     "flatten_functional_inputs",
     "decode_pytree",
     "decode_pytree_keys",
+    "build_self_attention_mask",
+    "build_cross_attention_mask",
+    "build_padding_mask",
 ]

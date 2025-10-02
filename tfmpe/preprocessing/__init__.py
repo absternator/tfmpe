@@ -11,6 +11,7 @@ from tfmpe.preprocessing.masks import (
     build_padding_mask,
     build_self_attention_mask,
 )
+from tfmpe.preprocessing.tokens import Tokens
 
 __all__ = [
     "flatten_pytree",
@@ -21,4 +22,5 @@ __all__ = [
     "build_self_attention_mask",
     "build_cross_attention_mask",
     "build_padding_mask",
+    "Tokens",
 ]

@@ -41,7 +41,7 @@ def simple_independence():
 def different_n_tokens_pytree1():
     """Pytree with 3 tokens total (2 + 1)."""
     return {
-        'a': jnp.array([[[1.0, 2.0]]]),  # (1, 2, 1) -> 2 tokens
+        'a': jnp.array([[[1.0], [2.0]]]),  # (1, 2, 1) -> 2 tokens
         'b': jnp.array([[[3.0]]])  # (1, 1, 1) -> 1 token
     }
 
@@ -50,8 +50,8 @@ def different_n_tokens_pytree1():
 def different_n_tokens_pytree2():
     """Pytree with 5 tokens total (3 + 2)."""
     return {
-        'a': jnp.array([[[4.0, 5.0, 6.0]]]),  # (1, 3, 1) -> 3 tokens
-        'b': jnp.array([[[7.0, 8.0]]])  # (1, 2, 1) -> 2 tokens
+        'a': jnp.array([[[4.0], [5.0], [6.0]]]),  # (1, 3, 1) -> 3 tokens
+        'b': jnp.array([[[7.0], [8.0]]])  # (1, 2, 1) -> 2 tokens
     }
 
 
@@ -67,7 +67,7 @@ def different_n_tokens_independence():
 def mixed_event_sizes_pytree1():
     """Pytree where key 'a' is larger, key 'b' is smaller."""
     return {
-        'a': jnp.array([[[1.0, 2.0, 3.0]]]),  # (1, 3, 1)
+        'a': jnp.array([[[1.0], [2.0], [3.0]]]),  # (1, 3, 1)
         'b': jnp.array([[[4.0]]])  # (1, 1, 1)
     }
 
@@ -76,8 +76,8 @@ def mixed_event_sizes_pytree1():
 def mixed_event_sizes_pytree2():
     """Pytree where key 'a' is smaller, key 'b' is larger."""
     return {
-        'a': jnp.array([[[5.0, 6.0]]]),  # (1, 2, 1)
-        'b': jnp.array([[[7.0, 8.0, 9.0]]])  # (1, 3, 1)
+        'a': jnp.array([[[5.0], [6.0]]]),  # (1, 2, 1)
+        'b': jnp.array([[[7.0], [8.0], [9.0]]])  # (1, 3, 1)
     }
 
 
@@ -248,18 +248,16 @@ def test_combine_self_attention_mask_same_n_tokens(
 
     combined = combine_tokens(tokens1, tokens2)
 
-    # SA mask shape includes sample dimension
-    assert combined.self_attention_mask.shape == (5, 2, 2)
+    # SA mask is shared (no sample dimension)
+    assert combined.self_attention_mask.shape == (2, 2)
 
-    # Samples from tokens1 (indices 0, 1) match tokens1 SA
+    # SA mask should match tokens1/tokens2 (same structure)
     assert jnp.array_equal(
-        combined.self_attention_mask[0:2],
+        combined.self_attention_mask,
         tokens1.self_attention_mask
     )
-
-    # Samples from tokens2 (indices 2, 3, 4) match tokens2 SA
     assert jnp.array_equal(
-        combined.self_attention_mask[2:5],
+        combined.self_attention_mask,
         tokens2.self_attention_mask
     )
 
@@ -286,28 +284,19 @@ def test_combine_self_attention_mask_different_n_tokens(
 
     combined = combine_tokens(tokens1, tokens2)
 
-    n1 = tokens1.data.shape[1]  # 3
-    n2 = tokens2.data.shape[1]  # 5
+    # SA mask is shared (no sample dimension), padded to max_n_tokens
+    assert combined.self_attention_mask.shape == (5, 5)
 
-    # SA mask shape: (n_samples, max_n_tokens, max_n_tokens)
-    assert combined.self_attention_mask.shape == (2, 5, 5)
-
-    # Sample 0 (from tokens1 with 3 tokens):
-    # Top-left 3x3 should match tokens1's SA mask
-    assert jnp.array_equal(
-        combined.self_attention_mask[0, :n1, :n1],
-        tokens1.self_attention_mask[0]
-    )
-    # Padded regions should be 0
-    assert jnp.all(combined.self_attention_mask[0, n1:, :] == 0)
-    assert jnp.all(combined.self_attention_mask[0, :, n1:] == 0)
-
-    # Sample 1 (from tokens2 with 5 tokens):
-    # Should match tokens2's full SA mask
-    assert jnp.array_equal(
-        combined.self_attention_mask[1],
-        tokens2.self_attention_mask[0]
-    )
+    # Top-left of combined mask should preserve structure
+    # The mask is rebuilt with new slices, preserving independence
+    # For 'local': ['a', 'b'], the diagonal blocks should be 0
+    # Key 'a' goes from offset 0 to 3 (3 tokens), key 'b' from 3 to 5 (2 tokens)
+    # So diagonal blocks are [0:3, 0:3] and [3:5, 3:5], both should be 0
+    assert jnp.all(combined.self_attention_mask[0:3, 0:3] == 0)
+    assert jnp.all(combined.self_attention_mask[3:5, 3:5] == 0)
+    # Cross blocks between 'a' and 'b' should be 1
+    assert jnp.all(combined.self_attention_mask[0:3, 3:5] == 1)
+    assert jnp.all(combined.self_attention_mask[3:5, 0:3] == 1)
 
 
 def test_combine_functional_inputs_both_present(
@@ -410,16 +399,16 @@ def test_combine_functional_inputs_both_absent(
 def test_combine_functional_inputs_with_padding():
     """Test functional_inputs padded with -1e8 for smaller tokens."""
     pytree1 = {
-        'a': jnp.array([[[1.0, 2.0]]]),  # (1, 2, 1)
+        'a': jnp.array([[[1.0], [2.0]]]),  # (1, 2, 1)
     }
     pytree2 = {
-        'a': jnp.array([[[3.0, 4.0, 5.0]]]),  # (1, 3, 1)
+        'a': jnp.array([[[3.0], [4.0], [5.0]]]),  # (1, 3, 1)
     }
     func_inputs1 = {
-        'a': jnp.array([[[10.0, 20.0]]]),  # (1, 2, 1)
+        'a': jnp.array([[[10.0], [20.0]]]),  # (1, 2, 1)
     }
     func_inputs2 = {
-        'a': jnp.array([[[30.0, 40.0, 50.0]]]),  # (1, 3, 1)
+        'a': jnp.array([[[30.0], [40.0], [50.0]]]),  # (1, 3, 1)
     }
 
     tokens1 = Tokens.from_pytree(
@@ -656,10 +645,10 @@ def test_combine_data_values_preserved(
 def test_combine_padding_mask_set():
     """Test padding_mask is correctly set on combined Tokens."""
     pytree1 = {
-        'a': jnp.array([[[1.0, 2.0]]]),  # (1, 2, 1) -> 2 tokens
+        'a': jnp.array([[[1.0], [2.0]]]),  # (1, 2, 1) -> 2 tokens
     }
     pytree2 = {
-        'a': jnp.array([[[3.0, 4.0, 5.0]]]),  # (1, 3, 1) -> 3 tokens
+        'a': jnp.array([[[3.0], [4.0], [5.0]]]),  # (1, 3, 1) -> 3 tokens
     }
 
     tokens1 = Tokens.from_pytree(

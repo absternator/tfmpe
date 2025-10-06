@@ -210,7 +210,7 @@ Each task:
     - _Leverage: tfmpe/preprocessing/tokens.py_
     - _Requirements: 1.1-1.3_
 
-- [ ] 7.5 Implement combine_tokens functionality with tests
+- [x] 7.5 Implement combine_tokens functionality with tests
   - Purpose: Enable combining multiple Tokens objects for accumulating datasets
   - _Requirements: 1.1-1.5, 8.1-8.4_
 
@@ -229,7 +229,7 @@ Each task:
     - _Leverage: sfmpe_legacy/test/test_datasets.py:8-241 (combine_data tests)_
     - _Requirements: 1.1-1.5, 8.1-8.4_
 
-  - [ ] 7.5.2 Implement combine_tokens function in tfmpe/preprocessing/combine.py
+  - [x] 7.5.2 Implement combine_tokens function in tfmpe/preprocessing/combine.py
     - File: tfmpe/preprocessing/combine.py
     - Implement `combine_tokens(tokens1: Tokens, tokens2: Tokens) -> Tokens`
     - Validate both have same key_order and independence

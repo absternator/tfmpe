@@ -248,11 +248,11 @@ Each task:
 
 ### Phase 3: Data Generation & Integration
 
-- [ ] 8.0 Implement data generation and batching with tests
+- [x] 8.0 Implement data generation and batching with tests
   - Purpose: Create generator and batching utilities for training
   - _Requirements: 4.1-4.5, 5.1-5.4_
 
-  - [ ] 8.1 Create data generation tests in test/test_preprocessing/test_generation.py
+  - [x] 8.1 Create data generation tests in test/test_preprocessing/test_generation.py
     - File: test/test_preprocessing/test_generation.py
     - Test `TokenGenerator` yields correct number of batches
     - Test batch shapes from generator are consistent
@@ -264,7 +264,7 @@ Each task:
     - _Leverage: test/conftest.py, sfmpe_legacy/sfmpe/train.py:57-60_
     - _Requirements: 4.1-4.5, 5.1-5.4_
 
-  - [ ] 8.2 Create TokenGenerator class in tfmpe/preprocessing/generator.py
+  - [x] 8.2 Create TokenGenerator class in tfmpe/preprocessing/generator.py
     - File: tfmpe/preprocessing/generator.py
     - Implement `TokenGenerator` with `__init__`, `__iter__`, `__len__`
     - Generate batches on-demand (no pre-allocation)
@@ -274,7 +274,7 @@ Each task:
     - _Leverage: tfmpe/preprocessing/tokens.py_
     - _Requirements: 4.1-4.5_
 
-  - [ ] 8.3 Register Tokens as PyTree and add batching utility
+  - [x] 8.3 Register Tokens as PyTree and add batching utility
     - File: tfmpe/preprocessing/tokens.py (extend existing)
     - Add @register_pytree_node_class decorator to Tokens
     - Implement tree_flatten() method
@@ -284,37 +284,6 @@ Each task:
     - Implement tree_unflatten() classmethod
     - _Leverage: JAX PyTree registration pattern,
       sfmpe_legacy/sfmpe/train.py:57-60_
-    - _Requirements: 5.1-5.4_
-
-- [ ] 9.0 Create integration and JIT tests
-  - Purpose: Validate legacy compatibility and JAX JIT compliance
-  - _Requirements: All requirements (validation)_
-
-  - [ ] 9.1 Create integration tests in test/test_preprocessing/test_integration.py
-    - File: test/test_preprocessing/test_integration.py
-    - Test hierarchical_gaussian use case (load spec, create Tokens, verify masks match legacy)
-    - Test hierarchical_brownian use case with functional inputs
-    - Test bottom_up.py use case 1: key swapping
-    - Test bottom_up.py use case 2: selective key extraction
-    - Test bottom_up.py use case 3: value override
-    - Test bottom_up.py use case 4: dynamic restructuring
-    - Mark as `@pytest.mark.slow` if tests take >5 seconds
-    - Add fixtures to test/conftest.py as needed
-    - _Leverage: sfmpe_legacy/examples/, test/conftest.py_
-    - _Requirements: 1.1-1.5 (all requirements validated)_
-
-  - [ ] 9.2 Create JIT and training loop tests in test/test_preprocessing/test_jit.py
-    - File: test/test_preprocessing/test_jit.py
-    - JIT-compile function that processes `Tokens`
-    - Verify no tracer leaks or dynamic shape errors
-    - Test with `vmap` over batch dimension
-    - Test with `jax.lax.scan` over batched Tokens (training loop pattern)
-    - Test batching matches legacy reshape pattern from train.py:57-60
-    - Test that scan body receives Tokens with correct batch shapes
-    - Test that all array accesses use static shapes
-    - Add fixtures to test/conftest.py as needed
-    - _Leverage: tfmpe/preprocessing/tokens.py,
-      sfmpe_legacy/sfmpe/train.py:42-74_
     - _Requirements: 5.1-5.4_
 
 ## Notes

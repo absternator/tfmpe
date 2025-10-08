@@ -248,19 +248,20 @@ Each task:
 
 ### Phase 3: Data Generation & Integration
 
-- [ ] 8.0 Implement data generation with tests
-  - Purpose: Create generator and static dataset functions
+- [ ] 8.0 Implement data generation and batching with tests
+  - Purpose: Create generator and batching utilities for training
   - _Requirements: 4.1-4.5, 5.1-5.4_
 
   - [ ] 8.1 Create data generation tests in test/test_preprocessing/test_generation.py
     - File: test/test_preprocessing/test_generation.py
     - Test `TokenGenerator` yields correct number of batches
-    - Test batch shapes are consistent
-    - Test `generate_static_dataset()` creates static shapes
-    - Test equivalence between generator and static for same seed
-    - Verify generator uses less memory than static (qualitative check)
+    - Test batch shapes from generator are consistent
+    - Test batching with tree.map (reshape pattern from legacy)
+    - Test PyTree registration (tree_flatten/unflatten round-trip)
+    - Test that aux_data fields are not transformed by tree.map
+    - Test that children fields are transformed by tree.map
     - Add mock prior_fn and simulator_fn fixtures to test/conftest.py
-    - _Leverage: test/conftest.py for mock prior/simulator_
+    - _Leverage: test/conftest.py, sfmpe_legacy/sfmpe/train.py:57-60_
     - _Requirements: 4.1-4.5, 5.1-5.4_
 
   - [ ] 8.2 Create TokenGenerator class in tfmpe/preprocessing/generator.py
@@ -273,15 +274,17 @@ Each task:
     - _Leverage: tfmpe/preprocessing/tokens.py_
     - _Requirements: 4.1-4.5_
 
-  - [ ] 8.3 Create static dataset function in tfmpe/preprocessing/dataset.py
-    - File: tfmpe/preprocessing/dataset.py
-    - Implement `generate_static_dataset()` function
-    - Use `vmap` for batch generation
-    - Return single `Tokens` object with static shapes
-    - Add type annotations and docstring
-    - Update tfmpe/preprocessing/__init__.py to export function
-    - _Leverage: tfmpe/preprocessing/tokens.py_
-    - _Requirements: 4.1-4.5, 5.1-5.4_
+  - [ ] 8.3 Register Tokens as PyTree and add batching utility
+    - File: tfmpe/preprocessing/tokens.py (extend existing)
+    - Add @register_pytree_node_class decorator to Tokens
+    - Implement tree_flatten() method
+    - Children: data, labels, padding_mask, functional_inputs
+    - Aux data: self_attention_mask, slices, label_map, key_order,
+      independence
+    - Implement tree_unflatten() classmethod
+    - _Leverage: JAX PyTree registration pattern,
+      sfmpe_legacy/sfmpe/train.py:57-60_
+    - _Requirements: 5.1-5.4_
 
 - [ ] 9.0 Create integration and JIT tests
   - Purpose: Validate legacy compatibility and JAX JIT compliance
@@ -300,14 +303,18 @@ Each task:
     - _Leverage: sfmpe_legacy/examples/, test/conftest.py_
     - _Requirements: 1.1-1.5 (all requirements validated)_
 
-  - [ ] 9.2 Create JIT compatibility tests in test/test_preprocessing/test_jit.py
+  - [ ] 9.2 Create JIT and training loop tests in test/test_preprocessing/test_jit.py
     - File: test/test_preprocessing/test_jit.py
     - JIT-compile function that processes `Tokens`
     - Verify no tracer leaks or dynamic shape errors
     - Test with `vmap` over batch dimension
+    - Test with `jax.lax.scan` over batched Tokens (training loop pattern)
+    - Test batching matches legacy reshape pattern from train.py:57-60
+    - Test that scan body receives Tokens with correct batch shapes
     - Test that all array accesses use static shapes
     - Add fixtures to test/conftest.py as needed
-    - _Leverage: tfmpe/preprocessing/tokens.py_
+    - _Leverage: tfmpe/preprocessing/tokens.py,
+      sfmpe_legacy/sfmpe/train.py:42-74_
     - _Requirements: 5.1-5.4_
 
 ## Notes

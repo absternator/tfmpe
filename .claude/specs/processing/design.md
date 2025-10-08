@@ -27,7 +27,7 @@ The system supports both memory-efficient data generators (for non-jitted traini
 ### Project Structure (structure.md)
 
 - **Location**: `tfmpe/preprocessing/` for implementation, `test/test_preprocessing/` for tests
-- **Import order**: Built-in ’ External (jax, flax) ’ Internal ’ Types ’ Constants
+- **Import order**: Built-in ï¿½ External (jax, flax) ï¿½ Internal ï¿½ Types ï¿½ Constants
 - **Documentation**: Numpy-style docstrings for all public functions
 - **Test structure**: Mirror source file organization, descriptive test names
 
@@ -419,6 +419,72 @@ graph TD
 - **Dependencies:** `jax.numpy`
 - **Reuses:** Legacy `_flatten_index` (adapted)
 
+## Batching for Training
+
+The `Tokens` class is registered as a JAX PyTree node to enable batching
+with `jax.tree.map` and integration with `jax.lax.scan` for training
+loops.
+
+**PyTree Registration:**
+
+```python
+from jax.tree_util import register_pytree_node_class
+
+@register_pytree_node_class
+@dataclass
+class Tokens:
+    # ... fields ...
+
+    def tree_flatten(self):
+        # Children: arrays with sample dimension (transformed)
+        children = (
+            self.data,
+            self.labels,
+            self.padding_mask,
+            self.functional_inputs
+        )
+        # Aux data: static metadata (not transformed)
+        aux_data = {
+            'self_attention_mask': self.self_attention_mask,
+            'slices': self.slices,
+            'label_map': self.label_map,
+            'key_order': self.key_order,
+            'independence': self.independence
+        }
+        return (children, aux_data)
+
+    @classmethod
+    def tree_unflatten(cls, aux_data, children):
+        return cls(
+            data=children[0],
+            labels=children[1],
+            padding_mask=children[2],
+            functional_inputs=children[3],
+            **aux_data
+        )
+```
+
+**Usage:** Batching follows legacy pattern from
+`sfmpe_legacy/sfmpe/train.py:57-60`:
+
+```python
+tokens = Tokens.from_pytree(data, independence=...)
+idx = jr.permutation(key, n)
+batches = tree.map(
+    lambda x: x[idx].reshape((n_batches, batch_size) + x.shape[1:]),
+    tokens
+)
+# tree.map transforms children (data, labels, etc.)
+# aux_data (self_attention_mask, slices) remain unchanged
+
+# Scan compatibility:
+(model, optimizer), losses = jax.lax.scan(
+    batch_body,
+    (model, optimizer),
+    batches  # PyTree of Tokens with batch dimension
+)
+```
+
 ## Data Models
 
 ### Tokens (Primary Interface)
@@ -621,7 +687,7 @@ estimator.fit(
    - Verify all fields populated correctly
 
 2. **Flattening/Reconstruction Round-Trip**
-   - Create PyTree ’ flatten ’ reconstruct ’ verify equality
+   - Create PyTree ï¿½ flatten ï¿½ reconstruct ï¿½ verify equality
    - Test with different batch dimensions
    - Test with padding (variable batch sizes)
 
@@ -633,7 +699,7 @@ estimator.fit(
 4. **Value Override**
    - Test `with_values` with single and multiple keys
    - Verify flat array updated at correct offsets
-   - Test round-trip: override ’ decode ’ verify new values
+   - Test round-trip: override ï¿½ decode ï¿½ verify new values
 
 5. **Cross-Attention Mask**
    - Test `cross_attention_mask` with different query/key combinations

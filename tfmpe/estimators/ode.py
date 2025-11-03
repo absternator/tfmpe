@@ -7,22 +7,27 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import Array, Scalar, PRNGKeyArray
 
+from ..preprocessing.tokens import Tokens
+
 
 def solve_forward_ode(
-    vf_fn: Callable[[Array, Scalar], Array],
-    x0: Array,
+    vf_fn: Callable[[Tokens, Tokens, Scalar], Array],
+    context: Tokens,
+    params: Tokens,
     solver,
     rtol: float = 1e-5,
     atol: float = 1e-5,
-) -> Array:
+) -> Tokens:
     """Solve forward ODE from t=0 to t=1 for sampling.
 
     Parameters
     ----------
     vf_fn : Callable
-        Vector field function f(x, t) -> Array
-    x0 : Array
-        Initial state, shape (*state_shape)
+        Vector field function f(context, params, t) -> Array
+    context : Tokens
+        Context tokens (fixed during integration)
+    params : Tokens
+        Parameter tokens being evolved
     solver : diffrax solver
         Solver instance (e.g., Diffrax Dopri5)
     rtol : float
@@ -32,11 +37,12 @@ def solve_forward_ode(
 
     Returns
     -------
-    Array
-        Final state at t=1, shape (*x0.shape)
+    Tokens
+        Final parameter tokens at t=1
     """
-    def ode_func(t: Scalar, y: Array, args) -> Array:
-        return vf_fn(y, t)
+    def ode_func(t, y_data: Array, args) -> Array:
+        params.data = y_data
+        return vf_fn(context, params, t)
 
     step_controller = diffrax.PIDController(
         rtol=rtol,
@@ -48,12 +54,14 @@ def solve_forward_ode(
         t0=0.0,
         t1=1.0,
         dt0=None,
-        y0=x0,
+        y0=params.data,
         stepsize_controller=step_controller,
         saveat=diffrax.SaveAt(t1=True),
     )
 
-    return solution.ys[0]
+    assert solution.ys is not None
+    params.data = solution.ys[0]
+    return params
 
 
 def solve_backward_ode(

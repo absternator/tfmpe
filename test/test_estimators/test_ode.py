@@ -4,6 +4,7 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 from jax.scipy.stats import norm
+import pytest
 
 from tfmpe.estimators.ode import (
     solve_forward_ode,
@@ -12,72 +13,58 @@ from tfmpe.estimators.ode import (
     batch_solve_forward_ode,
     batch_solve_augmented_ode,
 )
+from .conftest import create_mock_tokens
 
 
 # Doubling Flow and Forward/Backward ODE
 class TestSolveForwardODE:
     """Test forward ODE solver with doubling flow."""
 
-    def test_doubling_flow_transformation(self, doubling_vf, solver):
-        """Test that doubling flow transforms N(0,1) to N(0,4).
+    @pytest.mark.parametrize(
+        "n_tokens,batch_size",
+        [
+            (1, 1),
+            (2, 1),
+            (1, 3),
+            (2, 2),
+        ],
+    )
+    def test_multidim_tokens_shapes(
+        self, doubling_vf, solver, n_tokens, batch_size
+    ):
+        """Test forward ODE with different Tokens shapes.
 
-        The exponential scaling vector field f(θ) = log(2)·θ causes
-        the variance to double: σ² → 4σ²
-
-        Expected analytical result:
-        - Initial: θ₀ ~ N(0, 1)
-        - Final: θ₁ ~ N(0, 4)
-        - Verify: mean ≈ 0, std ≈ 2 with rtol=0.1
+        Verify that:
+        1. Output shape matches input shape
+        2. Output is doubled (doubling flow: f(x) = log(2)·x)
         """
+        # Create data with specified shape
+        # sample_shape=(1,) as per convention
+        sample_shape = (1,)
+        data_shape = sample_shape + (n_tokens, batch_size)
         seed = jax.random.PRNGKey(42)
-        n_samples = 1000
+        x0_data = jax.random.normal(seed, data_shape)
 
-        # Sample initial states from N(0, 1)
-        x0_batch = jax.random.normal(seed, (n_samples,))
+        # Create mock context and params
+        context = create_mock_tokens(jnp.zeros((1, 1, 1)))
+        params = create_mock_tokens(x0_data)
 
-        # Solve forward ODE for all samples
-        x1_batch = jax.vmap(
-            lambda x0: solve_forward_ode(
-                doubling_vf,
-                x0,
-                solver,
-                rtol=1e-5,
-                atol=1e-5,
-            )
-        )(x0_batch)
-
-        # Compute statistics
-        mean = jnp.mean(x1_batch)
-        std = jnp.std(x1_batch)
-
-        # Verify statistics within tolerance
-        np.testing.assert_allclose(mean, 0.0, atol=0.1)
-        np.testing.assert_allclose(std, 2.0, rtol=0.1)
-
-    def test_single_sample_shapes(self, doubling_vf, solver):
-        """Test that solve_forward_ode preserves input shape."""
-        x0 = jnp.array([1.0, 2.0, 3.0])
-
-        x1 = solve_forward_ode(
+        # Solve forward ODE
+        result = solve_forward_ode(
             doubling_vf,
-            x0,
+            context,
+            params,
             solver,
         )
 
-        assert x1.shape == x0.shape
+        # Check output shape matches input shape
+        assert result.data.shape == data_shape
 
-    def test_multidim_initial_state(self, doubling_vf, solver):
-        """Test forward ODE with multidimensional initial state."""
-        # 2x3 matrix initial state
-        x0 = jnp.ones((2, 3))
-
-        x1 = solve_forward_ode(
-            doubling_vf,
-            x0,
-            solver,
+        # Check that values are doubled (analytical solution for
+        # doubling flow is 2x)
+        np.testing.assert_allclose(
+            result.data, 2.0 * x0_data, rtol=0.01
         )
-
-        assert x1.shape == (2, 3)
 
 
 class TestSolveBackwardODE:

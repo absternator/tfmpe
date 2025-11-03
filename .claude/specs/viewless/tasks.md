@@ -113,7 +113,7 @@ Each task:
   - _Leverage: Existing vmap pattern_
   - _Requirements: 2.1_
 
-- [ ] 8. Update Embedding class type hints
+- [x] 8. Update Embedding class type hints
   - **Files**: `tfmpe/nn/transformer/embedding.py`
   - **Implementation**:
     - Remove import: `from ...preprocessing.token_view import TokenView`
@@ -124,7 +124,7 @@ Each task:
   - _Leverage: No changes needed to logic_
   - _Requirements: 4.1_
 
-- [ ] 9. Update Transformer class type hints and methods
+- [x] 9. Update Transformer class type hints and methods
   - **Files**: `tfmpe/nn/transformer/transformer.py`
   - **Implementation**:
     - Remove import: `from ...preprocessing.token_view import TokenView`
@@ -137,7 +137,7 @@ Each task:
   - _Leverage: No changes needed to logic_
   - _Requirements: 4.1_
 
-- [ ] 10. Repurpose TokenView tests to test Tokens.select_tokens()
+- [x] 10. Repurpose TokenView tests to test Tokens.select_tokens()
   - **Files**: `test/test_preprocessing/test_tokens_dynamic.py`
   - **Implementation**:
     - Modify existing `test_select_tokens_*` functions to test `Tokens.select_tokens()` instead of `TokenView`

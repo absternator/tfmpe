@@ -236,37 +236,3 @@ def solve_augmented_ode(
     final_log_det = solution.ys[1][0]
     params.data = final_y_data
     return params, final_log_det
-
-
-def batch_solve_forward_ode(
-    vf_fn: Callable[[Array, Scalar], Array],
-    x0_batch: Array,
-    solver,
-    rtol: float = 1e-5,
-    atol: float = 1e-5,
-) -> Array:
-    """Solve forward ODE for batch of samples using vmap.
-
-    Parameters
-    ----------
-    vf_fn : Callable
-        Vector field function f(x, t) -> Array
-    x0_batch : Array
-        Batch of initial states, shape (batch, *state_shape)
-    solver : diffrax solver
-        Solver instance
-    rtol : float
-        Relative tolerance for ODE solver
-    atol : float
-        Absolute tolerance for ODE solver
-
-    Returns
-    -------
-    Array
-        Batch of final states, shape (batch, *state_shape)
-    """
-    return jax.vmap(
-        lambda x0: solve_forward_ode(
-            vf_fn, x0, solver, rtol=rtol, atol=atol
-        )
-    )(x0_batch)

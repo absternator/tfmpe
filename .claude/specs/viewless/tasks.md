@@ -189,7 +189,7 @@ Each task:
   - _Leverage: Existing pytest setup_
   - _Requirements: 5.1_
 
-- [ ] 14. Delete TokenView module and clean up imports
+- [x] 14. Delete TokenView module and clean up imports
   - **Files**: `tfmpe/preprocessing/token_view.py`, `tfmpe/preprocessing/__init__.py`
   - **Implementation**:
     - Delete file: `tfmpe/preprocessing/token_view.py`
@@ -200,7 +200,7 @@ Each task:
   - _Leverage: No changes needed_
   - _Requirements: 1.1_
 
-- [ ] 15. Verify complete integration
+- [x] 15. Verify complete integration
   - **Files**: `tfmpe/` (all files)
   - **Implementation**:
     - Run full test suite: `python -m pytest test/ -m "not slow"`

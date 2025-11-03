@@ -1,9 +1,7 @@
 """Tests for transformer encoder components (MLP, EncoderBlock, DecoderBlock)."""
 
 import pytest
-import jax
 import jax.numpy as jnp
-from jax import random
 from flax import nnx
 
 from tfmpe.nn.transformer.config import TransformerConfig

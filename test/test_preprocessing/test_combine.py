@@ -5,7 +5,6 @@ Tests verify combining multiple Tokens objects for dataset accumulation.
 
 import jax.numpy as jnp
 import pytest
-from jaxtyping import Array
 
 from tfmpe.preprocessing import Tokens, combine_tokens
 from tfmpe.preprocessing.utils import Independence

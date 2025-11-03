@@ -14,7 +14,7 @@ from jaxtyping import Array
 from .flatten import flatten_pytree, update_flat_array
 from .utils import Independence, SliceInfo
 from .functional_inputs import flatten_functional_inputs
-from .masks import build_cross_attention_mask, build_self_attention_mask
+from .masks import build_self_attention_mask
 from .reconstruct import decode_pytree, decode_pytree_keys
 
 
@@ -362,38 +362,6 @@ class Tokens:
             label_map=new_label_map,
             key_order=new_key_order,
             independence=self.independence
-        )
-
-    def cross_attention_mask(
-        self,
-        query_tokens: 'Tokens',
-        key_tokens: 'Tokens'
-    ) -> Array:
-        """
-        Generate cross-attention mask between query and key tokens.
-
-        Uses independence specification to zero out prohibited
-        connections.
-
-        Parameters
-        ----------
-        query_tokens : Tokens
-            Query tokens
-        key_tokens : Tokens
-            Key/value tokens
-
-        Returns
-        -------
-        Array
-            Cross-attention mask with shape
-            (n_query_tokens, n_key_tokens)
-        """
-        # Use re-indexed slices from Tokens
-        independence = self.independence or Independence()
-        return build_cross_attention_mask(
-            query_tokens.slices,
-            key_tokens.slices,
-            independence
         )
 
     def with_values(self, **key_values: Array) -> 'Tokens':

@@ -1,13 +1,13 @@
 """Main transformer model for TFMPE."""
 
-from typing import Optional, Union
+from typing import Optional
 
 import jax.numpy as jnp
 from jaxtyping import Array
 from flax import nnx
 
-from ...preprocessing import Tokens
-from ...preprocessing.token_view import TokenView
+from ...preprocessing import Tokens, Independence
+from ...preprocessing.masks import build_cross_attention_mask
 from .config import TransformerConfig
 from .embedding import Embedding
 from .encoder import EncoderBlock, DecoderBlock
@@ -108,7 +108,7 @@ class Transformer(nnx.Module):
 
     def encode(
         self,
-        tokens: Union[Tokens, TokenView],
+        tokens: Tokens,
         time: Array,
         deterministic: bool = False,
     ) -> Array:
@@ -116,8 +116,8 @@ class Transformer(nnx.Module):
 
         Parameters
         ----------
-        tokens : TokenView
-            Input token view to encode
+        tokens : Tokens
+            Input tokens to encode
         time : Array
             Time values, shape (*sample_shape,) or (*sample_shape, 1)
         deterministic : bool, optional
@@ -153,7 +153,7 @@ class Transformer(nnx.Module):
 
     def decode(
         self,
-        tokens: Union[Tokens, TokenView],
+        tokens: Tokens,
         encoded_context: Array,
         time: Array,
         cross_attention_mask: Optional[Array] = None,
@@ -163,8 +163,8 @@ class Transformer(nnx.Module):
 
         Parameters
         ----------
-        tokens : Union[Tokens, TokenView]
-            Parameter token view to decode
+        tokens : Tokens
+            Parameter tokens to decode
         encoded_context : Array
             Encoded context, shape (*sample_shape, n_context,
             latent_dim)
@@ -226,8 +226,8 @@ class Transformer(nnx.Module):
 
     def __call__(
         self,
-        context: TokenView,
-        params: TokenView,
+        context: Tokens,
+        params: Tokens,
         time: Array,
         deterministic: bool = False,
     ) -> Array:
@@ -235,10 +235,10 @@ class Transformer(nnx.Module):
 
         Parameters
         ----------
-        context : TokenView
-            Context token view to encode
-        params : TokenView
-            Parameter token view to decode
+        context : Tokens
+            Context tokens to encode
+        params : Tokens
+            Parameter tokens to decode
         time : Array
             Time values, shape (*sample_shape,) or (*sample_shape, 1)
         deterministic : bool, optional
@@ -290,8 +290,13 @@ class Transformer(nnx.Module):
                 broadcast_shape,
             )
 
-        # Compute cross-attention mask using TokenView method
-        cross_mask = params.cross_attention_mask(context)
+        # Compute cross-attention mask
+        independence = params.independence or Independence()
+        cross_mask = build_cross_attention_mask(
+            query_slices=params.slices,
+            key_slices=context.slices,
+            independence=independence
+        )
 
         # Decode parameters with cross-attention to context
         output = self.decode(

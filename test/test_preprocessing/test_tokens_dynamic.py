@@ -252,3 +252,20 @@ def test_select_tokens_invalid_key_raises(tokens_simple):
     """Test that select_tokens raises error for invalid key."""
     with pytest.raises(KeyError, match="sigma"):
         tokens_simple.select_tokens(['sigma'])
+
+
+def test_select_tokens_slices_reindexed(tokens_simple):
+    """Test that slice offsets are reindexed to start at 0."""
+    # Select subset of tokens
+    sliced = tokens_simple.select_tokens(['theta', 'obs'])
+
+    # Original offsets would be: mu=0, theta=1, obs=4
+    # After slicing theta and obs, they should be reindexed to:
+    # theta=0, obs=3 (since theta has 3 tokens)
+    assert sliced.slices['theta'].offset == 0
+    assert sliced.slices['obs'].offset == 3
+
+    # Verify that the reindexed offsets are correct for data access
+    # theta should have 3 tokens, obs should have 3 tokens
+    assert sliced.slices['theta'].event_shape == (3,)
+    assert sliced.slices['obs'].event_shape == (3,)

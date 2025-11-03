@@ -5,7 +5,6 @@ import jax.numpy as jnp
 from flax import nnx
 
 from tfmpe.preprocessing import Tokens, Independence
-from tfmpe.preprocessing.token_view import TokenView
 from tfmpe.nn.transformer.config import TransformerConfig
 
 
@@ -44,14 +43,14 @@ def tokens_obj(
 
 
 @pytest.fixture
-def context_view(tokens_obj: Tokens) -> TokenView:
-    """Create context token view."""
+def context_view(tokens_obj: Tokens) -> Tokens:
+    """Create context tokens."""
     return tokens_obj.select_tokens(keys=['mu', 'obs'])
 
 
 @pytest.fixture
-def param_view(tokens_obj: Tokens) -> TokenView:
-    """Create parameter token view."""
+def param_view(tokens_obj: Tokens) -> Tokens:
+    """Create parameter tokens."""
     return tokens_obj.select_tokens(keys=['theta'])
 
 
@@ -125,8 +124,8 @@ class TestTransformerForwardPass:
     def test_forward_pass_output_shape(
         self,
         tokens_obj: Tokens,
-        context_view: TokenView,
-        param_view: TokenView,
+        context_view: Tokens,
+        param_view: Tokens,
     ) -> None:
         """Test forward pass output shape matches input param
         shape."""
@@ -239,7 +238,7 @@ class TestTransformerEncode:
     def test_encode_method_output_shape(
         self,
         tokens_obj: Tokens,
-        context_view: TokenView,
+        context_view: Tokens,
     ) -> None:
         """Test encode method returns correct shape."""
         from tfmpe.nn.transformer import Transformer
@@ -282,8 +281,8 @@ class TestTransformerDecode:
     def test_decode_method_output_shape(
         self,
         tokens_obj: Tokens,
-        context_view: TokenView,
-        param_view: TokenView,
+        context_view: Tokens,
+        param_view: Tokens,
     ) -> None:
         """Test decode method output shape."""
         from tfmpe.nn.transformer import Transformer

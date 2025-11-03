@@ -1,14 +1,11 @@
 """Embedding layers for transformer architecture."""
 
-from typing import Optional, Union
-
 from jax import numpy as jnp
 from jax import random
 from flax import nnx
 from jaxtyping import Array
 
 from ...preprocessing.tokens import Tokens
-from ...preprocessing.token_view import TokenView
 
 
 class GaussianFourierEmbedding(nnx.Module):
@@ -130,13 +127,13 @@ class Embedding(nnx.Module):
 
     def __call__(
         self,
-        tokens: Union[Tokens, TokenView],
+        tokens: Tokens,
     ) -> Array:
         """Embed token data.
 
         Parameters
         ----------
-        tokens : Union[Tokens, TokenView]
+        tokens : Tokens
             Token data object containing values, labels, and
             optional functional inputs
 

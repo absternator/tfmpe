@@ -7,7 +7,8 @@ generation.
 import jax.numpy as jnp
 import pytest
 
-from tfmpe.preprocessing import Tokens
+from tfmpe.preprocessing import Tokens, Independence
+from tfmpe.preprocessing.masks import build_cross_attention_mask
 
 
 @pytest.fixture
@@ -131,7 +132,11 @@ def test_cross_attention_mask_independent_pair(tokens_simple):
     # mu and obs have cross independence
     query_view = tokens_simple.select_tokens(['mu'])
     key_view = tokens_simple.select_tokens(['obs'])
-    mask = tokens_simple.cross_attention_mask(query_view, key_view)
+    mask = build_cross_attention_mask(
+        query_view.slices,
+        key_view.slices,
+        query_view.independence or Independence(),
+    )
 
     # Should be (1, 3) - 1 mu token, 3 obs tokens
     assert mask.shape == (1, 3)
@@ -145,7 +150,11 @@ def test_cross_attention_mask_dependent_pair(tokens_simple):
     # mu and theta have no cross independence
     query_view = tokens_simple.select_tokens(['mu'])
     key_view = tokens_simple.select_tokens(['theta'])
-    mask = tokens_simple.cross_attention_mask(query_view, key_view)
+    mask = build_cross_attention_mask(
+        query_view.slices,
+        key_view.slices,
+        query_view.independence or Independence(),
+    )
 
     # Should be (1, 3) - 1 mu token, 3 theta tokens
     assert mask.shape == (1, 3)
@@ -159,7 +168,11 @@ def test_cross_attention_mask_cross_local(tokens_simple):
     # theta and obs have cross_local independence (diagonal only)
     query_view = tokens_simple.select_tokens(['theta'])
     key_view = tokens_simple.select_tokens(['obs'])
-    mask = tokens_simple.cross_attention_mask(query_view, key_view)
+    mask = build_cross_attention_mask(
+        query_view.slices,
+        key_view.slices,
+        query_view.independence or Independence(),
+    )
 
     # Should be (3, 3) - both theta and obs have 3 tokens
     assert mask.shape == (3, 3)

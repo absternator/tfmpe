@@ -94,9 +94,7 @@ def solve_backward_ode(
     Tokens
         Final parameter tokens at t=0
     """
-    def ode_func(
-        t: Scalar, y_data: Array, args
-    ) -> Array:
+    def ode_func(t, y_data: Array, args) -> Array:
         # Negate for backward direction (t: 1 -> 0)
         params.data = y_data
         return -vf_fn(context, params, 1.0 - t)
@@ -126,9 +124,9 @@ def solve_augmented_ode(
     context: Tokens,
     params: Tokens,
     solver,
+    rng: Array,
     rtol: float = 1e-5,
     atol: float = 1e-5,
-    rng: PRNGKeyArray = None,
     n_epsilon: int = 1,
 ) -> Tuple[Tokens, Scalar]:
     """Solve augmented backward ODE for FFJORD log probability.
@@ -174,7 +172,7 @@ def solve_augmented_ode(
     vector_sign = -1.0
 
     def augmented_ode_func(
-        t: Scalar,
+        t,
         aug_state: Tuple[Array, Scalar],
         args,
     ) -> Tuple[Array, Scalar]:
@@ -232,6 +230,7 @@ def solve_augmented_ode(
 
     # solution.ys is a tuple (y_trajectory, log_det_trajectory)
     # With saveat=SaveAt(t1=True), each has 1 element along time
+    assert solution.ys is not None
     final_y_data = solution.ys[0][0]
     final_log_det = solution.ys[1][0]
     params.data = final_y_data

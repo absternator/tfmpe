@@ -5,6 +5,7 @@ import jax.numpy as jnp
 from flax import nnx
 
 from tfmpe.preprocessing import Tokens, Independence
+from tfmpe.preprocessing.masks import build_cross_attention_mask
 from tfmpe.nn.transformer.config import TransformerConfig
 
 
@@ -43,13 +44,13 @@ def tokens_obj(
 
 
 @pytest.fixture
-def context_view(tokens_obj: Tokens) -> Tokens:
+def context_tokens(tokens_obj: Tokens) -> Tokens:
     """Create context tokens."""
     return tokens_obj.select_tokens(keys=['mu', 'obs'])
 
 
 @pytest.fixture
-def param_view(tokens_obj: Tokens) -> Tokens:
+def param_tokens(tokens_obj: Tokens) -> Tokens:
     """Create parameter tokens."""
     return tokens_obj.select_tokens(keys=['theta'])
 
@@ -124,8 +125,8 @@ class TestTransformerForwardPass:
     def test_forward_pass_output_shape(
         self,
         tokens_obj: Tokens,
-        context_view: Tokens,
-        param_view: Tokens,
+        context_tokens: Tokens,
+        param_tokens: Tokens,
     ) -> None:
         """Test forward pass output shape matches input param
         shape."""
@@ -155,8 +156,8 @@ class TestTransformerForwardPass:
 
         # Forward pass using __call__
         output = transformer(
-            context=context_view,
-            params=param_view,
+            context=context_tokens,
+            params=param_tokens,
             time=time,
         )
 
@@ -238,7 +239,7 @@ class TestTransformerEncode:
     def test_encode_method_output_shape(
         self,
         tokens_obj: Tokens,
-        context_view: Tokens,
+        context_tokens: Tokens,
     ) -> None:
         """Test encode method returns correct shape."""
         from tfmpe.nn.transformer import Transformer
@@ -266,7 +267,7 @@ class TestTransformerEncode:
 
         # Encode context tokens
         encoded = transformer.encode(
-            tokens=context_view,
+            tokens=context_tokens,
             time=time,
         )
 
@@ -281,8 +282,8 @@ class TestTransformerDecode:
     def test_decode_method_output_shape(
         self,
         tokens_obj: Tokens,
-        context_view: Tokens,
-        param_view: Tokens,
+        context_tokens: Tokens,
+        param_tokens: Tokens,
     ) -> None:
         """Test decode method output shape."""
         from tfmpe.nn.transformer import Transformer
@@ -310,14 +311,18 @@ class TestTransformerDecode:
 
         # Encode context
         encoded_context = transformer.encode(
-            tokens=context_view,
+            tokens=context_tokens,
             time=time,
         )
 
         # Decode parameters
-        cross_mask = param_view.cross_attention_mask(context_view)
+        cross_mask = build_cross_attention_mask(
+            param_tokens.slices,
+            context_tokens.slices,
+            param_tokens.independence or Independence(),
+        )
         output = transformer.decode(
-            tokens=param_view,
+            tokens=param_tokens,
             encoded_context=encoded_context,
             time=time,
             cross_attention_mask=cross_mask,
@@ -448,7 +453,7 @@ class TestTransformerSampleDimensions:
         assert output.shape == expected_shape
 
     def test_single_context_sample_with_tokenviews(self) -> None:
-        """Test __call__ with TokenView objects and broadcast."""
+        """Test __call__ with sliced Tokens and broadcast."""
         from tfmpe.nn.transformer import Transformer
 
         # Create a full tokens object with mixed sample shapes

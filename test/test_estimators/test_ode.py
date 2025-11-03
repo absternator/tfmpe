@@ -147,9 +147,9 @@ class TestSolveAugmentedODE:
                 context,
                 p,
                 solver,
+                rng_,
                 rtol=1e-5,
                 atol=1e-5,
-                rng=rng_,
                 n_epsilon=20,
             )
         )(params_batch, rngs)
@@ -199,9 +199,9 @@ class TestSolveAugmentedODE:
                 context,
                 p,
                 solver,
+                rng_,
                 rtol=1e-5,
                 atol=1e-5,
-                rng=rng_,
                 n_epsilon=30,
             )
         )(params_batch, rngs)
@@ -227,12 +227,14 @@ class TestSolveAugmentedODE:
         x0_data = jnp.array([[1.0, 2.0, 3.0]])
         params = create_mock_tokens(x0_data)
         context = create_mock_tokens(jnp.zeros((1, 1, 1)))
+        rng = jax.random.PRNGKey(0)
 
         params_final, log_det = solve_augmented_ode(
             vf,
             context,
             params,
             solver,
+            rng,
         )
 
         assert params_final.data.shape == x0_data.shape

@@ -68,7 +68,7 @@ Each task:
   - _Leverage: Existing diffrax integration pattern_
   - _Requirements: 2.1_
 
-- [ ] 4. Update `solve_backward_ode()` signature in ODE module
+- [x] 4. Update `solve_backward_ode()` signature in ODE module
   - **Files**: `tfmpe/estimators/ode.py`
   - **Implementation**:
     - Update function signature to accept `context: Tokens, params: Tokens`

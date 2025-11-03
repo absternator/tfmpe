@@ -21,14 +21,13 @@ def tokens_simple(simple_pytree, simple_independence):
     )
 
 
-def test_select_tokens_returns_view(tokens_simple):
-    """Test that select_tokens returns a TokenView object."""
-    view = tokens_simple.select_tokens(['theta', 'obs'])
+def test_select_tokens_returns_tokens(tokens_simple):
+    """Test that select_tokens returns a Tokens object."""
+    sliced = tokens_simple.select_tokens(['theta', 'obs'])
 
-    # Check that we got a view (not Tokens)
-    assert type(view).__name__ == 'TokenView'
-    assert hasattr(view, 'parent')
-    assert view.parent is tokens_simple
+    # Check that we got a Tokens object
+    assert isinstance(sliced, Tokens)
+    assert sliced.key_order == ['theta', 'obs']
 
 
 def test_select_tokens_subset_data(simple_pytree, tokens_simple):
@@ -60,23 +59,23 @@ def test_select_tokens_subset_labels(tokens_simple):
     assert view.labels[0] != view.labels[3]
 
 
-def test_tokenview_decode_consistent_with_tokens(tokens_simple):
-    """Test that TokenView.decode matches Tokens.decode for selected
+def test_select_tokens_decode_consistent(tokens_simple):
+    """Test that sliced Tokens.decode matches original for selected
     keys."""
-    view = tokens_simple.select_tokens(['mu', 'theta'])
+    sliced = tokens_simple.select_tokens(['mu', 'theta'])
 
-    # Decode from view
-    view_decoded = view.decode()
+    # Decode from sliced tokens
+    sliced_decoded = sliced.decode()
 
     # Decode from original tokens
     tokens_decoded = tokens_simple.decode()
 
     # Should match for selected keys
-    assert jnp.allclose(view_decoded['mu'], tokens_decoded['mu'])
-    assert jnp.allclose(view_decoded['theta'], tokens_decoded['theta'])
+    assert jnp.allclose(sliced_decoded['mu'], tokens_decoded['mu'])
+    assert jnp.allclose(sliced_decoded['theta'], tokens_decoded['theta'])
 
-    # View should only contain selected keys
-    assert set(view_decoded.keys()) == {'mu', 'theta'}
+    # Sliced should only contain selected keys
+    assert set(sliced_decoded.keys()) == {'mu', 'theta'}
 
 
 def test_select_tokens_self_attention_mask_independent(tokens_simple):

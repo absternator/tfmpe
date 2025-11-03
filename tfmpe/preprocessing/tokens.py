@@ -16,7 +16,6 @@ from .utils import Independence, SliceInfo
 from .functional_inputs import flatten_functional_inputs
 from .masks import build_cross_attention_mask, build_self_attention_mask
 from .reconstruct import decode_pytree, decode_pytree_keys
-from .token_view import TokenView
 
 
 @register_pytree_node_class
@@ -237,34 +236,138 @@ class Tokens:
             keys
         )
 
-    def select_tokens(self, keys: List[str]) -> TokenView:
+    def select_tokens(self, keys: List[str]) -> 'Tokens':
         """
-        Create view selecting specified keys.
+        Create sliced Tokens selecting specified keys.
 
-        Returns a TokenView that provides slices, labels, and masks
-        for only the selected keys without copying data.
+        Returns a new Tokens object containing only the selected keys,
+        with slices re-indexed to start at 0.
 
         Parameters
         ----------
         keys : List[str]
-            Keys to include in the view
+            Keys to include in the selection
 
         Returns
         -------
-        TokenView
-            View into this Tokens object with only selected keys
+        Tokens
+            New Tokens object with only selected keys
 
         Raises
         ------
         KeyError
             If any key in keys is not present in this Tokens object
+        ValueError
+            If keys list is empty
         """
-        return TokenView(parent=self, selected_keys=keys)
+        if not keys:
+            raise ValueError("Cannot select empty key list")
+
+        # Validate all keys exist
+        for key in keys:
+            if key not in self.key_order:
+                raise KeyError(
+                    f"Key '{key}' not found. "
+                    f"Available keys: {self.key_order}"
+                )
+
+        # Get ordered keys (respecting parent's key_order)
+        ordered_selected = [
+            k for k in self.key_order if k in keys
+        ]
+
+        # Collect indices for each selected key
+        indices_list = []
+        for key in ordered_selected:
+            slice_info = self.slices[key]
+            offset = slice_info.offset
+            event_shape = slice_info.event_shape
+
+            # Compute number of tokens for this key
+            n_tokens = 1
+            for dim in event_shape:
+                n_tokens *= dim
+
+            # Add indices for this key's tokens
+            key_indices = jnp.arange(offset, offset + n_tokens)
+            indices_list.append(key_indices)
+
+        indices = jnp.concatenate(indices_list)
+
+        # Extract sliced data
+        sample_ndims = len(self.sample_shape)
+        if sample_ndims > 0:
+            sliced_data = self.data[..., indices, :]
+        else:
+            sliced_data = self.data[indices, :]
+
+        # Extract sliced labels
+        if sample_ndims > 0:
+            sliced_labels = self.labels[..., indices]
+        else:
+            sliced_labels = self.labels[indices]
+
+        # Extract sliced self-attention mask
+        sliced_self_attention_mask = (
+            self.self_attention_mask[jnp.ix_(indices, indices)]
+        )
+
+        # Extract sliced padding mask
+        sliced_padding_mask = None
+        if self.padding_mask is not None:
+            if sample_ndims > 0:
+                sliced_padding_mask = self.padding_mask[..., indices]
+            else:
+                sliced_padding_mask = self.padding_mask[indices]
+
+        # Extract sliced functional inputs
+        sliced_functional_inputs = None
+        if self.functional_inputs is not None:
+            if sample_ndims > 0:
+                sliced_functional_inputs = (
+                    self.functional_inputs[..., indices, :]
+                )
+            else:
+                sliced_functional_inputs = (
+                    self.functional_inputs[indices, :]
+                )
+
+        # Re-index slice metadata to start at 0
+        reindexed_slices = {}
+        current_offset = 0
+        for key in ordered_selected:
+            slice_info = self.slices[key]
+            n_tokens = 1
+            for dim in slice_info.event_shape:
+                n_tokens *= dim
+            reindexed_slices[key] = slice_info._replace(
+                offset=current_offset
+            )
+            current_offset += n_tokens
+
+        # Create new label_map and key_order for selected keys
+        new_label_map = {
+            key: i for i, key in enumerate(ordered_selected)
+        }
+        new_key_order = ordered_selected
+
+        # Return new Tokens with sliced data and re-indexed metadata
+        return Tokens(
+            data=sliced_data,
+            labels=sliced_labels,
+            self_attention_mask=sliced_self_attention_mask,
+            padding_mask=sliced_padding_mask,
+            functional_inputs=sliced_functional_inputs,
+            slices=reindexed_slices,
+            label_map=new_label_map,
+            key_order=new_key_order,
+            independence=self.independence
+        )
 
     def cross_attention_mask(
         self,
-        query_view: TokenView,
-        key_view: TokenView
+        query_tokens: 'Tokens',
+        key_tokens: 'Tokens'
     ) -> Array:
         """
         Generate cross-attention mask between query and key tokens.
@@ -274,10 +377,10 @@ class Tokens:
 
         Parameters
         ----------
-        query_view : TokenView
-            TokenView for query tokens
-        key_view : TokenView
-            TokenView for key/value tokens
+        query_tokens : Tokens
+            Query tokens
+        key_tokens : Tokens
+            Key/value tokens
 
         Returns
         -------
@@ -285,11 +388,11 @@ class Tokens:
             Cross-attention mask with shape
             (n_query_tokens, n_key_tokens)
         """
-        # Use re-indexed slices from TokenViews
+        # Use re-indexed slices from Tokens
         independence = self.independence or Independence()
         return build_cross_attention_mask(
-            query_view.slices,
-            key_view.slices,
+            query_tokens.slices,
+            key_tokens.slices,
             independence
         )
 

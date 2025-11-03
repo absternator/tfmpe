@@ -65,20 +65,23 @@ def solve_forward_ode(
 
 
 def solve_backward_ode(
-    vf_fn: Callable[[Array, Scalar], Array],
-    x1: Array,
+    vf_fn: Callable[[Tokens, Tokens, Scalar], Array],
+    context: Tokens,
+    params: Tokens,
     solver,
     rtol: float = 1e-5,
     atol: float = 1e-5,
-) -> Array:
+) -> Tokens:
     """Solve backward ODE from t=1 to t=0 for log probability.
 
     Parameters
     ----------
     vf_fn : Callable
-        Vector field function f(x, t) -> Array
-    x1 : Array
-        Final state at t=1, shape (*state_shape)
+        Vector field function f(context, params, t) -> Array
+    context : Tokens
+        Context tokens (fixed during integration)
+    params : Tokens
+        Parameter tokens being evolved
     solver : diffrax solver
         Solver instance
     rtol : float
@@ -88,12 +91,15 @@ def solve_backward_ode(
 
     Returns
     -------
-    Array
-        Initial state at t=0, shape (*x1.shape)
+    Tokens
+        Final parameter tokens at t=0
     """
-    def ode_func(t: Scalar, y: Array, args) -> Array:
+    def ode_func(
+        t: Scalar, y_data: Array, args
+    ) -> Array:
         # Negate for backward direction (t: 1 -> 0)
-        return -vf_fn(y, 1.0 - t)
+        params.data = y_data
+        return -vf_fn(context, params, 1.0 - t)
 
     step_controller = diffrax.PIDController(
         rtol=rtol,
@@ -105,12 +111,14 @@ def solve_backward_ode(
         t0=0.0,
         t1=1.0,
         dt0=None,
-        y0=x1,
+        y0=params.data,
         stepsize_controller=step_controller,
         saveat=diffrax.SaveAt(t1=True),
     )
 
-    return solution.ys[0]
+    assert solution.ys is not None
+    params.data = solution.ys[0]
+    return params
 
 
 def solve_augmented_ode(

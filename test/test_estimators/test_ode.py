@@ -68,48 +68,53 @@ class TestSolveForwardODE:
 
 
 class TestSolveBackwardODE:
-    """Test backward ODE solver with trajectory reversal."""
+    """Test backward ODE solver with doubling flow."""
 
-    def test_backward_reverses_forward(self, doubling_vf, solver):
-        """Test that backward(forward(x)) ≈ x.
+    @pytest.mark.parametrize(
+        "n_tokens,batch_size",
+        [
+            (1, 1),
+            (2, 1),
+            (1, 3),
+            (2, 2),
+        ],
+    )
+    def test_multidim_tokens_shapes(
+        self, doubling_vf, solver, n_tokens, batch_size
+    ):
+        """Test backward ODE with different Tokens shapes.
 
-        Verify that solving the backward ODE recovers the original state
-        within numerical tolerance.
+        Verify that:
+        1. Output shape matches input shape
+        2. Output is halved (backward doubling flow: 1/2·x)
         """
-        x0 = jnp.array([1.0, 2.0, 3.0])
+        # Create data with specified shape
+        # sample_shape=(1,) as per convention
+        sample_shape = (1,)
+        data_shape = sample_shape + (n_tokens, batch_size)
+        seed = jax.random.PRNGKey(42)
+        x1_data = jax.random.normal(seed, data_shape)
 
-        # Forward: x0 → x1
-        x1 = solve_forward_ode(
+        # Create mock context and params
+        context = create_mock_tokens(jnp.zeros((1, 1, 1)))
+        params = create_mock_tokens(x1_data)
+
+        # Solve backward ODE
+        result = solve_backward_ode(
             doubling_vf,
-            x0,
-            solver,
-            rtol=1e-5,
-            atol=1e-5,
-        )
-
-        # Backward: x1 → x0_recovered (using same vector field)
-        x0_recovered = solve_backward_ode(
-            doubling_vf,
-            x1,
-            solver,
-            rtol=1e-5,
-            atol=1e-5,
-        )
-
-        # Verify recovery within tolerance
-        np.testing.assert_allclose(x0, x0_recovered, rtol=1e-3, atol=1e-4)
-
-    def test_backward_shape_preservation(self, doubling_vf, solver):
-        """Test that solve_backward_ode preserves input shape."""
-        x1 = jnp.array([[1.0, 2.0], [3.0, 4.0]])
-
-        x0 = solve_backward_ode(
-            doubling_vf,
-            x1,
+            context,
+            params,
             solver,
         )
 
-        assert x0.shape == x1.shape
+        # Check output shape matches input shape
+        assert result.data.shape == data_shape
+
+        # Check that values are halved (analytical solution for
+        # backward doubling flow is 0.5x)
+        np.testing.assert_allclose(
+            result.data, 0.5 * x1_data, rtol=0.01
+        )
 
 
 # Augmented ODE and Batch Operations

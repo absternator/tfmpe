@@ -79,7 +79,7 @@ Each task:
   - _Leverage: Existing backward ODE pattern_
   - _Requirements: 2.1_
 
-- [ ] 5. Update `solve_augmented_ode()` signature in ODE module
+- [x] 5. Update `solve_augmented_ode()` signature in ODE module
   - **Files**: `tfmpe/estimators/ode.py`
   - **Implementation**:
     - Update function signature to accept `context: Tokens, params: Tokens`

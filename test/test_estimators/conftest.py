@@ -5,10 +5,7 @@ import jax.numpy as jnp
 import pytest
 
 from tfmpe.preprocessing.tokens import Tokens
-from tfmpe.preprocessing.utils import (
-    Independence,
-    SliceInfo,
-)
+from tfmpe.preprocessing.utils import SliceInfo
 
 
 def create_mock_tokens(data: jnp.ndarray) -> Tokens:
@@ -17,23 +14,26 @@ def create_mock_tokens(data: jnp.ndarray) -> Tokens:
     Parameters
     ----------
     data : Array
-        Data array for the tokens
+        Data array for the tokens, shape (n_tokens, batch)
 
     Returns
     -------
     Tokens
         Mock Tokens object with minimal setup
     """
+    n_tokens = data.shape[0]
+    batch_size = data.shape[1]
     return Tokens(
         data=data,
-        labels=jnp.zeros(data.shape[1], dtype=jnp.int32),
-        self_attention_mask=jnp.ones(
-            (data.shape[1], data.shape[1])
-        ),
+        labels=jnp.zeros(n_tokens, dtype=jnp.int32),
+        self_attention_mask=jnp.ones((n_tokens, n_tokens)),
         padding_mask=None,
         functional_inputs=None,
-        slices={'x': SliceInfo(offset=0, event_shape=(), batch_shape=(
-            data.shape[-1],))},
+        slices={'x': SliceInfo(
+            offset=0,
+            event_shape=(),
+            batch_shape=(batch_size,)
+        )},
         label_map={'x': 0},
         key_order=['x'],
         independence=None,

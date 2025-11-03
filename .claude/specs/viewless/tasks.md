@@ -25,7 +25,7 @@ Each task:
 
 ## Tasks
 
-- [ ] 1. Modify `select_tokens()` method to return Tokens instead of TokenView
+- [x] 1. Modify `select_tokens()` method to return Tokens instead of TokenView
   - **Files**: `tfmpe/preprocessing/tokens.py`
   - **Implementation**:
     - Locate existing `select_tokens()` method (currently returns `TokenView`)
@@ -56,7 +56,7 @@ Each task:
   - _Leverage: None (straightforward replacement)_
   - _Requirements: 3.1_
 
-- [ ] 3. Update `solve_forward_ode()` signature in ODE module
+- [x] 3. Update `solve_forward_ode()` signature in ODE module
   - **Files**: `tfmpe/estimators/ode.py`
   - **Implementation**:
     - Update function signature to accept `context: Tokens, params: Tokens`

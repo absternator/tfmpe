@@ -93,7 +93,7 @@ Each task is designed to:
   - _Leverage: existing slices structure_
   - _Requirements: 3.1_
 
-- [ ] 7. Remove select_tokens() method from Tokens class in tfmpe/preprocessing/tokens.py
+- [x] 7. Remove select_tokens() method from Tokens class in tfmpe/preprocessing/tokens.py
   - File: `tfmpe/preprocessing/tokens.py`
   - Remove entire `select_tokens()` method (lines 239-365)
   - Update Tokens docstring to remove mention of select_tokens
@@ -126,7 +126,7 @@ Each task is designed to:
   - _Leverage: fixtures from conftest.py, token creation patterns_
   - _Requirements: 4.1, 4.2, 4.3, 4.4_
 
-- [ ] 10. Update test_tokens_dynamic.py to remove select_tokens() tests in test/test_preprocessing/test_tokens_dynamic.py
+- [x] 10. Update test_tokens_dynamic.py to remove select_tokens() tests in test/test_preprocessing/test_tokens_dynamic.py
   - File: `test/test_preprocessing/test_tokens_dynamic.py`
   - Remove or refactor tests that specifically test `select_tokens()` method
   - Tests to refactor (approximately 9 tests):
@@ -139,7 +139,7 @@ Each task is designed to:
   - _Leverage: existing token creation utilities in conftest.py_
   - _Requirements: 3.2, 5.1_
 
-- [ ] 11. Update test_transformer.py fixtures to remove select_tokens() in test/test_nn/test_transformer/test_transformer.py
+- [x] 11. Update test_transformer.py fixtures to remove select_tokens() in test/test_nn/test_transformer/test_transformer.py
   - File: `test/test_nn/test_transformer/test_transformer.py`
   - Update `context_tokens` fixture (line 49) to create Tokens directly instead of using select_tokens
   - Update `param_tokens` fixture (line 55) to create Tokens directly instead of using select_tokens

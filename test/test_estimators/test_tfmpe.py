@@ -61,20 +61,23 @@ class TestTFMPESampling:
         Given:
         - TFMPE instance
         - Context Token with (n_tokens=2, batch_size=1)
+        - Params Token template with same structure
         - Single sample (one PRNG key)
 
         When:
         - Call sample_posterior()
 
         Then:
-        - Output shape matches (n_tokens=2, batch_size=1)
+        - Output shape matches params shape
         - All values are finite
         """
         rng = jax.random.PRNGKey(42)
         context = create_mock_tokens(jnp.zeros((2, 1)))
+        params = create_mock_tokens(jnp.zeros((2, 1)))
 
         samples = tfmpe_identity.sample_posterior(
             context=context,
+            params=params,
             rng=rng,
         )
 
@@ -95,36 +98,39 @@ class TestTFMPESampling:
         Given:
         - TFMPE instance
         - Context Token with specific metadata
+        - Params Token template
 
         When:
         - Call sample_posterior()
 
         Then:
-        - Labels match context labels
-        - Self-attention mask matches context
+        - Labels match params labels
+        - Self-attention mask matches params
         - Slices metadata is preserved
         """
         rng = jax.random.PRNGKey(42)
         context = create_mock_tokens(jnp.zeros((2, 1)))
+        params = create_mock_tokens(jnp.zeros((2, 1)))
 
         samples = tfmpe_identity.sample_posterior(
             context=context,
+            params=params,
             rng=rng,
         )
 
         # Check labels preserved
         assert jnp.array_equal(
-            samples.labels, context.labels
+            samples.labels, params.labels
         )
 
         # Check self-attention mask preserved
         assert jnp.array_equal(
             samples.self_attention_mask,
-            context.self_attention_mask
+            params.self_attention_mask
         )
 
         # Check slices preserved
-        assert samples.slices == context.slices
+        assert samples.slices == params.slices
 
     def test_sample_posterior_with_identity_flow(
         self, tfmpe_identity
@@ -137,6 +143,7 @@ class TestTFMPESampling:
         Given:
         - TFMPE with f(x,c,t)=0
         - PRNG key
+        - Params Token template
 
         When:
         - Call sample_posterior() twice with same key
@@ -146,14 +153,18 @@ class TestTFMPESampling:
         """
         rng = jax.random.PRNGKey(42)
         context = create_mock_tokens(jnp.zeros((1, 1)))
+        params = create_mock_tokens(jnp.zeros((1, 1)))
 
         # Sample twice with same key
         samples1 = tfmpe_identity.sample_posterior(
             context=context,
+            params=params,
             rng=rng,
         )
+        params2 = create_mock_tokens(jnp.zeros((1, 1)))
         samples2 = tfmpe_identity.sample_posterior(
             context=context,
+            params=params2,
             rng=rng,
         )
 
@@ -168,6 +179,7 @@ class TestTFMPESampling:
         Given:
         - TFMPE instance
         - Same PRNG key used twice
+        - Params Token templates
 
         When:
         - Call sample_posterior() with same key
@@ -177,13 +189,17 @@ class TestTFMPESampling:
         """
         rng = jax.random.PRNGKey(42)
         context = create_mock_tokens(jnp.zeros((1, 1)))
+        params = create_mock_tokens(jnp.zeros((1, 1)))
 
         samples1 = tfmpe_identity.sample_posterior(
             context=context,
+            params=params,
             rng=rng,
         )
+        params2 = create_mock_tokens(jnp.zeros((1, 1)))
         samples2 = tfmpe_identity.sample_posterior(
             context=context,
+            params=params2,
             rng=rng,
         )
 
@@ -197,6 +213,7 @@ class TestTFMPESampling:
         Given:
         - TFMPE instance
         - Different PRNG keys
+        - Params Token templates
 
         When:
         - Call sample_posterior() with different keys
@@ -205,13 +222,17 @@ class TestTFMPESampling:
         - Samples differ
         """
         context = create_mock_tokens(jnp.zeros((1, 1)))
+        params1 = create_mock_tokens(jnp.zeros((1, 1)))
+        params2 = create_mock_tokens(jnp.zeros((1, 1)))
 
         samples1 = tfmpe_identity.sample_posterior(
             context=context,
+            params=params1,
             rng=jax.random.PRNGKey(42),
         )
         samples2 = tfmpe_identity.sample_posterior(
             context=context,
+            params=params2,
             rng=jax.random.PRNGKey(43),
         )
 
@@ -236,21 +257,26 @@ class TestTFMPESampling:
         Given:
         - TFMPE instance
         - Different (n_tokens, batch_size) combinations
+        - Params Token template
 
         When:
         - Call sample_posterior()
 
         Then:
-        - Output shape matches input exactly
+        - Output shape matches params shape
         - All values finite
         """
         rng = jax.random.PRNGKey(42)
         context = create_mock_tokens(
             jnp.zeros((n_tokens, batch_size))
         )
+        params = create_mock_tokens(
+            jnp.zeros((n_tokens, batch_size))
+        )
 
         samples = tfmpe_identity.sample_posterior(
             context=context,
+            params=params,
             rng=rng,
         )
 
@@ -339,6 +365,7 @@ class TestTFMPELogProb:
         Given:
         - TFMPE instance
         - Sample from posterior using sample_posterior()
+        - Params Token template
 
         When:
         - Compute log_prob for that sample
@@ -349,10 +376,12 @@ class TestTFMPELogProb:
         """
         rng = jax.random.PRNGKey(42)
         context = create_mock_tokens(jnp.zeros((1, 1)))
+        params = create_mock_tokens(jnp.zeros((1, 1)))
 
         # Generate sample
         sample = tfmpe_identity.sample_posterior(
             context=context,
+            params=params,
             rng=rng,
         )
 

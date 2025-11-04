@@ -1,0 +1,172 @@
+"""Tokenized Flow Matching Posterior Estimator (TFMPE)."""
+
+from typing import Callable, Optional
+
+import diffrax
+import jax
+from jaxtyping import Array, PRNGKeyArray
+
+from ..preprocessing.tokens import Tokens
+from .ode import solve_forward_ode, solve_augmented_ode
+
+
+class TFMPE:
+    """Unified estimator for sampling and log probability computation.
+
+    Combines ODE solving for forward (sampling) and backward
+    (log probability) trajectories using a trained vector field
+    network.
+
+    Attributes
+    ----------
+    vf_network : Callable or nnx.Module
+        Vector field network f(context, params, t) -> Array
+    base_dist_fn : Callable
+        Function to sample from base distribution:
+        base_dist_fn(rng, shape) -> Array
+    solver : diffrax solver instance
+        ODE solver (default: Heun())
+    ode_kwargs : dict
+        ODE solver options (rtol, atol)
+    """
+
+    def __init__(
+        self,
+        vf_network: Callable,
+        base_dist_fn: Callable,
+        base_log_prob_fn: Callable,
+        solver=None,
+        ode_kwargs: Optional[dict] = None,
+    ) -> None:
+        """Initialize TFMPE.
+
+        Parameters
+        ----------
+        vf_network : Callable
+            Vector field network f(context, params, t) -> Array
+        base_dist_fn : Callable
+            Function to sample from base distribution.
+            Signature: (rng, shape) -> Array
+        base_log_prob_fn : Callable
+            Function to compute log probability of base
+            distribution. Signature: (x) -> scalar
+        solver : diffrax solver, optional
+            ODE solver instance. Default: Heun()
+        ode_kwargs : dict, optional
+            ODE solver options with keys:
+            - 'rtol': relative tolerance (default: 1e-5)
+            - 'atol': absolute tolerance (default: 1e-5)
+        """
+        self.vf_network = vf_network
+        self.base_dist_fn = base_dist_fn
+        self.base_log_prob_fn = base_log_prob_fn
+        self.solver = solver if solver is not None else (
+            diffrax.Heun()
+        )
+
+        # Set ODE solver parameters
+        if ode_kwargs is None:
+            ode_kwargs = {}
+        self.ode_kwargs = {
+            "rtol": ode_kwargs.get("rtol", 1e-5),
+            "atol": ode_kwargs.get("atol", 1e-5),
+        }
+
+        # Validate ODE parameters
+        if self.ode_kwargs["rtol"] <= 0 or (
+            self.ode_kwargs["atol"] <= 0
+        ):
+            raise ValueError(
+                "ODE tolerances must be positive. "
+                f"Got rtol={self.ode_kwargs['rtol']}, "
+                f"atol={self.ode_kwargs['atol']}"
+            )
+
+    def sample_posterior(
+        self,
+        context: Tokens,
+        params: Tokens,
+        rng: PRNGKeyArray,
+    ) -> Tokens:
+        """Generate posterior samples via forward ODE solving.
+
+        Samples from base distribution into params.data and solves
+        forward ODE from t=0 to t=1 using the vector field network.
+
+        Parameters
+        ----------
+        context : Tokens
+            Context tokens (observations, etc.)
+        params : Tokens
+            Parameter token template with structure metadata
+            (labels, masks, slices, functional_inputs, independence).
+            The data field will be filled with base distribution
+            samples.
+        rng : PRNGKeyArray
+            PRNG key for base distribution sampling
+
+        Returns
+        -------
+        Tokens
+            Posterior samples with same structure metadata as params
+        """
+        # Sample from base distribution into params.data
+        params.data = self.base_dist_fn(rng, params.data.shape)
+
+        # Solve forward ODE using ODE helper
+        params = solve_forward_ode(
+            vf_fn=self.vf_network,
+            context=context,
+            params=params,
+            solver=self.solver,
+            rtol=self.ode_kwargs["rtol"],
+            atol=self.ode_kwargs["atol"],
+        )
+
+        return params
+
+    def log_prob_posterior_samples(
+        self,
+        theta: Tokens,
+        context: Tokens,
+        n_epsilon: int = 10,
+    ) -> Array:
+        """Compute log probabilities for posterior samples.
+
+        Uses FFJORD algorithm with augmented backward ODE solving
+        and stochastic trace estimation.
+
+        Parameters
+        ----------
+        theta : Tokens
+            Posterior samples to evaluate
+        context : Tokens
+            Context tokens
+        n_epsilon : int, optional
+            Number of Hutchinson trace samples (default: 10)
+
+        Returns
+        -------
+        Array
+            Log probability scalar
+        """
+        # Compute log probability of base distribution
+        log_prob_base = self.base_log_prob_fn(theta.data)
+
+        # Solve augmented ODE to get trace-based log determinant
+        rng = jax.random.PRNGKey(0)
+        theta, log_det = solve_augmented_ode(
+            vf_fn=self.vf_network,
+            context=context,
+            params=theta,
+            solver=self.solver,
+            rng=rng,
+            rtol=self.ode_kwargs["rtol"],
+            atol=self.ode_kwargs["atol"],
+            n_epsilon=n_epsilon,
+        )
+
+        # Total log probability
+        log_prob = log_prob_base + log_det
+
+        return log_prob

@@ -148,7 +148,7 @@ All tasks follow structure.md conventions:
   - _Leverage: log_prob() method from sfmpe_legacy/sfmpe/structured_cnf.py_
   - _Requirements: 2.1, 2.2, 2.3, 5.2, 5.3_
 
-- [ ] 9. Create TFMPE integration tests
+- [x] 9. Create TFMPE integration tests
   - Files: `test/estimators/test_tfmpe.py`
   - Test `sample_posterior()` with synthetic data
     - Create simple context Token

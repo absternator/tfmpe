@@ -103,12 +103,13 @@ All tasks follow structure.md conventions:
 
 ### Phase 2: TFMPE Core & Integration
 
-- [ ] 6. Create TFMPE core class with initialization
+- [x] 6. Create TFMPE core class with initialization
   - Files: `tfmpe/estimators/tfmpe.py`
   - Implement `TFMPE` class with initialization
     - Parameters:
       - `vf_network`: Callable or nnx.Module for vector field (Token → Array → Array)
       - `base_dist_fn`: Callable(rng, shape) → Array for base distribution sampling
+      - `base_log_prob_fn`: Callable(x) → scalar for log probability of base
       - `solver`: Diffrax solver instance (default: Heun())
       - `ode_kwargs`: dict with rtol, atol defaults (default: rtol=1e-5, atol=1e-5)
     - Store as instance attributes
@@ -118,32 +119,25 @@ All tasks follow structure.md conventions:
   - _Leverage: SFMPE class structure from sfmpe_legacy/sfmpe/sfmpe.py_
   - _Requirements: 2.1, 2.2, 2.3, 2.4_
 
-- [ ] 7. Implement TFMPE sampling method
+- [x] 7. Implement TFMPE sampling method
   - Files: `tfmpe/estimators/tfmpe.py`
   - Implement `sample_posterior()` method
-    - Signature: context (Token), num_samples (int), rng (PRNGKeyArray) → Token
-    - Call base_dist_fn(rng, (num_samples, *flat_shape)) to get initial x₀
-    - Prepare vf_wrapper that combines vector field with context
-    - Call batch_solve_forward_ode() with wrapper as vf_fn
-    - Convert final state back to Token format using context.slices
-    - Return Token with sampled data, labels/masks from context
-  - Implement `_vector_field_wrapper()` helper
-    - Combines vf_network(x, context, t) → velocity
-    - Handles time parameter and context conditioning
+    - Signature: context (Token), params (Token), rng (PRNGKeyArray) → Token
+    - Fills params.data with base_dist_fn samples
+    - Calls solve_forward_ode() with vector field and params
+    - Returns sampled Token with structure metadata preserved
   - Purpose: Generate posterior samples via ODE solving
   - _Leverage: sample() method from sfmpe_legacy/sfmpe/structured_cnf.py_
   - _Requirements: 2.1, 3.1, 3.2_
 
-- [ ] 8. Implement TFMPE log probability method
+- [x] 8. Implement TFMPE log probability method
   - Files: `tfmpe/estimators/tfmpe.py`
   - Implement `log_prob_posterior_samples()` method
-    - Signature: theta (Token), context (Token) → Array (shape batch_size)
-    - Extract flattened arrays from Tokens
-    - Prepare augmented vf_wrapper for backward ODE
-    - Call batch_solve_augmented_ode() backward from t=1 to t=0
-    - Extract log_det_jacobian from augmented ODE solution
-    - Return log_prob_base + log_det_jacobian
-  - Add optional `n_epsilon` parameter for FFJORD trace samples (default: 10)
+    - Signature: theta (Token), context (Token) → Array (scalar)
+    - Computes base log prob via base_log_prob_fn(theta.data)
+    - Calls solve_augmented_ode() to get trace-based log determinant
+    - Returns log_prob_base + log_det_jacobian
+  - Optional `n_epsilon` parameter for FFJORD trace samples (default: 10)
   - Purpose: Compute log probabilities for FFJORD algorithm
   - _Leverage: log_prob() method from sfmpe_legacy/sfmpe/structured_cnf.py_
   - _Requirements: 2.1, 2.2, 2.3, 5.2, 5.3_

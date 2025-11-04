@@ -227,7 +227,7 @@ All tasks follow structure.md conventions:
   - Purpose: Memory-efficient training on large datasets
   - _Requirements: 7.1, 7.2, 7.3, 7.4, 7.5_
 
-- [ ] 13. Create end-to-end training test
+- [x] 13. Create end-to-end training test
   - Files: `test/estimators/test_e2e_training.py`
   - Generate hierarchical Gaussian linear model data
     - Parameters: σ ~ HalfNormal(1), μᵢ ~ Normal(0, 1), yᵢⱼ ~ Normal(μᵢ, σ)

@@ -30,7 +30,7 @@ Each task is designed to:
 
 ## Tasks
 
-- [ ] 1. Create Labeller dataclass in tfmpe/preprocessing/utils.py
+- [x] 1. Create Labeller dataclass in tfmpe/preprocessing/utils.py
   - File: `tfmpe/preprocessing/utils.py`
   - Add `Labeller` dataclass with `label_map: Dict[str, int]` field
   - Add docstring explaining purpose (stores global label mappings)
@@ -38,7 +38,7 @@ Each task is designed to:
   - _Leverage: existing `SliceInfo` and `Independence` in same file_
   - _Requirements: 1.1_
 
-- [ ] 2. Implement Labeller.label() method in tfmpe/preprocessing/utils.py
+- [x] 2. Implement Labeller.label() method in tfmpe/preprocessing/utils.py
   - File: `tfmpe/preprocessing/utils.py` (continue from task 1)
   - Implement `.label(slices: Dict[str, SliceInfo]) -> Array` method
   - Iterate through slices in offset order, create per-key label arrays using label_map, concatenate
@@ -48,7 +48,7 @@ Each task is designed to:
   - _Leverage: label generation logic from `Tokens.from_pytree()` lines 129-155 in tokens.py_
   - _Requirements: 1.2, 1.3_
 
-- [ ] 3. Create unit tests for Labeller in test/test_preprocessing/test_labeller.py
+- [x] 3. Create unit tests for Labeller in test/test_preprocessing/test_labeller.py
   - File: `test/test_preprocessing/test_labeller.py` (new file)
   - Test Labeller initialization with label_map
   - Test `.label()` with single and multiple keys

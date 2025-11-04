@@ -101,7 +101,7 @@ Each task is designed to:
   - _Leverage: none (pure removal)_
   - _Requirements: 3.2_
 
-- [ ] 8. Update combine_tokens() to support different key_order in tfmpe/preprocessing/combine.py
+- [x] 8. Update combine_tokens() to support different key_order in tfmpe/preprocessing/combine.py
   - File: `tfmpe/preprocessing/combine.py`
   - Remove key_order equality check (lines 47-51)
   - Compute union of all keys from both tokens: `union_keys = list(dict.fromkeys(tokens1.key_order + tokens2.key_order))`
@@ -116,7 +116,7 @@ Each task is designed to:
   - _Leverage: existing padding and masking logic, Tokens.key_order property_
   - _Requirements: 4.1, 4.2, 4.3, 4.4_
 
-- [ ] 9. Create integration tests for combine_tokens() with different keys in test/test_preprocessing/test_combine.py
+- [x] 9. Create integration tests for combine_tokens() with different keys in test/test_preprocessing/test_combine.py
   - File: `test/test_preprocessing/test_combine.py` (add to existing if exists)
   - Test combining tokens with identical key_order (existing behavior should still work)
   - Test combining tokens with subset relationship (one token has keys that other doesn't)

@@ -6,7 +6,7 @@ Tests verify combining multiple Tokens objects for dataset accumulation.
 import jax.numpy as jnp
 import pytest
 
-from tfmpe.preprocessing import Tokens, combine_tokens
+from tfmpe.preprocessing import Tokens, combine_tokens, Labeller
 from tfmpe.preprocessing.utils import Independence
 from tfmpe.preprocessing.functional_inputs import FUNCTIONAL_INPUT_PAD_VALUE
 
@@ -187,8 +187,12 @@ def test_combine_labels_extended_by_max_event_shape(
     different_n_tokens_independence
 ):
     """Test labels extended per key's max event_shape."""
+    # Create labeller for keys
+    labeller = Labeller.for_keys(['a', 'b'])
+
     tokens1 = Tokens.from_pytree(
         mixed_event_sizes_pytree1,
+        labeller=labeller,
         independence=different_n_tokens_independence,
         sample_ndims=1,
         batch_ndims={'a': 1, 'b': 1}
@@ -196,6 +200,7 @@ def test_combine_labels_extended_by_max_event_shape(
 
     tokens2 = Tokens.from_pytree(
         mixed_event_sizes_pytree2,
+        labeller=labeller,
         independence=different_n_tokens_independence,
         sample_ndims=1,
         batch_ndims={'a': 1, 'b': 1}
@@ -206,9 +211,9 @@ def test_combine_labels_extended_by_max_event_shape(
     # Combined has max event shapes: a=(3,), b=(3,) -> 6 tokens total
     assert combined.data.shape[1] == 6
 
-    # Get label IDs
-    label_a = combined.label_map['a']
-    label_b = combined.label_map['b']
+    # Get label IDs from labeller
+    label_a = labeller.label_map['a']
+    label_b = labeller.label_map['b']
 
     # Sample 0 (from tokens1): a has 3 tokens, b has 1 token
     # After padding: a has 3, b has 3 (extended from 1)
@@ -538,20 +543,24 @@ def test_combine_multiple_via_repeated_calls(
     assert combined123.data.shape[0] == 6
 
 
-def test_combine_error_different_key_order():
-    """Test error when tokens have different key_order."""
+def test_combine_same_keys_with_labeller():
+    """Test combining tokens with same keys using shared labeller."""
     pytree1 = {
         'mu': jnp.array([[[1.0]]]),
         'theta': jnp.array([[[2.0]]])
     }
 
     pytree2 = {
-        'theta': jnp.array([[[3.0]]]),
-        'sigma': jnp.array([[[4.0]]])
+        'mu': jnp.array([[[3.0]]]),
+        'theta': jnp.array([[[4.0]]])
     }
+
+    # Create shared labeller
+    labeller = Labeller.for_keys(['mu', 'theta'])
 
     tokens1 = Tokens.from_pytree(
         pytree1,
+        labeller=labeller,
         independence=Independence(local=[]),
         sample_ndims=1,
         batch_ndims={'mu': 1, 'theta': 1}
@@ -559,13 +568,178 @@ def test_combine_error_different_key_order():
 
     tokens2 = Tokens.from_pytree(
         pytree2,
+        labeller=labeller,
         independence=Independence(local=[]),
         sample_ndims=1,
-        batch_ndims={'theta': 1, 'sigma': 1}
+        batch_ndims={'mu': 1, 'theta': 1}
     )
 
-    with pytest.raises(ValueError, match="key_order"):
-        combine_tokens(tokens1, tokens2)
+    combined = combine_tokens(tokens1, tokens2)
+
+    # Check combined has same labeller
+    assert combined.labeller == labeller
+
+    # Check labels are consistent with labeller
+    expected_labels_1d = labeller.label(combined.slices)
+    assert combined.labels.shape[0] == 2  # 2 samples
+    # Both samples should have same label pattern
+    assert jnp.array_equal(combined.labels[0], expected_labels_1d)
+    assert jnp.array_equal(combined.labels[1], expected_labels_1d)
+
+
+def test_combine_subset_keys_with_labeller():
+    """Test combining tokens with different keys using shared labeller."""
+    pytree1 = {
+        'a': jnp.array([[[1.0]]]),
+        'b': jnp.array([[[2.0]]])
+    }
+
+    pytree2 = {
+        'a': jnp.array([[[3.0]]]),
+        'c': jnp.array([[[4.0]]])
+    }
+
+    # Create shared labeller with all keys
+    labeller = Labeller.for_keys(['a', 'b', 'c'])
+
+    tokens1 = Tokens.from_pytree(
+        pytree1,
+        labeller=labeller,
+        independence=Independence(local=[]),
+        sample_ndims=1,
+        batch_ndims={'a': 1, 'b': 1}
+    )
+
+    tokens2 = Tokens.from_pytree(
+        pytree2,
+        labeller=labeller,
+        independence=Independence(local=[]),
+        sample_ndims=1,
+        batch_ndims={'a': 1, 'c': 1}
+    )
+
+    combined = combine_tokens(tokens1, tokens2)
+
+    # Combined should have union of keys
+    assert set(combined.slices.keys()) == {'a', 'b', 'c'}
+
+    # Combined should have same labeller
+    assert combined.labeller == labeller
+
+    # Labels should be consistent with labeller and combined slices
+    expected_labels_1d = labeller.label(combined.slices)
+    assert combined.labels.shape[0] == 2  # 2 samples
+    # Both samples should have label pattern from labeller
+    assert jnp.array_equal(combined.labels[0], expected_labels_1d)
+    assert jnp.array_equal(combined.labels[1], expected_labels_1d)
+
+    # Verify labeller mapping: a=0, b=1, c=2
+    # So labels should be [0, 1, 2] for one token each
+    assert jnp.array_equal(expected_labels_1d, jnp.array([0, 1, 2]))
+
+
+def test_combine_different_event_shapes_with_labeller():
+    """Test labels consistent with labeller when combining
+    different event shapes."""
+    pytree1 = {
+        'a': jnp.array([[[1.0], [2.0]]]),  # 2 tokens
+        'b': jnp.array([[[3.0]]])  # 1 token
+    }
+
+    pytree2 = {
+        'a': jnp.array([[[4.0]]]),  # 1 token
+        'c': jnp.array([[[5.0], [6.0]]])  # 2 tokens
+    }
+
+    # Create shared labeller with all keys
+    labeller = Labeller.for_keys(['a', 'b', 'c'])
+
+    tokens1 = Tokens.from_pytree(
+        pytree1,
+        labeller=labeller,
+        independence=Independence(local=[]),
+        sample_ndims=1,
+        batch_ndims={'a': 1, 'b': 1}
+    )
+
+    tokens2 = Tokens.from_pytree(
+        pytree2,
+        labeller=labeller,
+        independence=Independence(local=[]),
+        sample_ndims=1,
+        batch_ndims={'a': 1, 'c': 1}
+    )
+
+    combined = combine_tokens(tokens1, tokens2)
+
+    # Check max event_shape per key
+    assert combined.slices['a'].event_shape == (2,)  # max(2, 1)
+    assert combined.slices['b'].event_shape == (1,)  # only in tokens1
+    assert combined.slices['c'].event_shape == (2,)  # only in tokens2
+
+    # Labels should be consistent with labeller and combined slices
+    expected_labels_1d = labeller.label(combined.slices)
+
+    # Expected: a,a, b, c,c (2, 1, 2 tokens)
+    # Labeller assigns: a=0, b=1, c=2
+    # So: [0, 0, 1, 2, 2]
+    assert jnp.array_equal(
+        expected_labels_1d, jnp.array([0, 0, 1, 2, 2])
+    )
+
+    # Combined labels should match for both samples
+    assert jnp.array_equal(combined.labels[0], expected_labels_1d)
+    assert jnp.array_equal(combined.labels[1], expected_labels_1d)
+
+
+def test_combine_disjoint_keys_with_labeller():
+    """Test combining tokens with completely disjoint keys using
+    shared labeller."""
+    pytree1 = {
+        'mu': jnp.array([[[1.0]]]),
+        'theta': jnp.array([[[2.0]]])
+    }
+
+    pytree2 = {
+        'sigma': jnp.array([[[3.0]]]),
+        'tau': jnp.array([[[4.0]]])
+    }
+
+    # Create shared labeller with all keys
+    labeller = Labeller.for_keys(['mu', 'theta', 'sigma', 'tau'])
+
+    tokens1 = Tokens.from_pytree(
+        pytree1,
+        labeller=labeller,
+        independence=Independence(local=[]),
+        sample_ndims=1,
+        batch_ndims={'mu': 1, 'theta': 1}
+    )
+
+    tokens2 = Tokens.from_pytree(
+        pytree2,
+        labeller=labeller,
+        independence=Independence(local=[]),
+        sample_ndims=1,
+        batch_ndims={'sigma': 1, 'tau': 1}
+    )
+
+    combined = combine_tokens(tokens1, tokens2)
+
+    # Union should have all keys
+    assert set(combined.slices.keys()) == {
+        'mu', 'theta', 'sigma', 'tau'
+    }
+
+    # Labels should be consistent with labeller
+    expected_labels_1d = labeller.label(combined.slices)
+
+    # Labeller assigns: mu=0, theta=1, sigma=2, tau=3
+    assert jnp.array_equal(expected_labels_1d, jnp.array([0, 1, 2, 3]))
+
+    # Combined labels should match for both samples
+    assert jnp.array_equal(combined.labels[0], expected_labels_1d)
+    assert jnp.array_equal(combined.labels[1], expected_labels_1d)
 
 
 def test_combine_error_different_independence():

@@ -30,7 +30,7 @@ def combine_tokens(tokens1: Tokens, tokens2: Tokens) -> Tokens:
     Raises
     ------
     ValueError
-        If tokens have different key_order or independence specs
+        If tokens have different independence specs
     ValueError
         If one has functional_inputs and the other doesn't
 
@@ -39,17 +39,12 @@ def combine_tokens(tokens1: Tokens, tokens2: Tokens) -> Tokens:
     - Sample dimension (axis 0) is concatenated
     - Token dimension (axis 1) is padded to max across both inputs
     - Slices are updated to reflect max event_shape per key
+    - Union of all keys from both tokens is used
     - Labels are extended to match padded token dimension
     - Self-attention masks are padded with zeros
     - Padding masks track which tokens are real vs padded
     """
     # Validate compatibility
-    if tokens1.key_order != tokens2.key_order:
-        raise ValueError(
-            f"Cannot combine tokens with different key_order: "
-            f"{tokens1.key_order} vs {tokens2.key_order}"
-        )
-
     if tokens1.independence != tokens2.independence:
         raise ValueError(
             "Cannot combine tokens with different independence specs"
@@ -74,28 +69,43 @@ def combine_tokens(tokens1: Tokens, tokens2: Tokens) -> Tokens:
                 f"final dimensions ({final_dim1} vs {final_dim2})"
             )
 
+    # Compute union of all keys from both tokens, preserving order
+    union_keys = list(dict.fromkeys(tokens1.key_order + tokens2.key_order))
+
     # Compute max event_shape per key
     max_event_shapes: Dict[str, tuple] = {}
-    for key in tokens1.key_order:
-        shape1 = tokens1.slices[key].event_shape
-        shape2 = tokens2.slices[key].event_shape
-        # Element-wise max
-        max_shape = tuple(
-            max(s1, s2) for s1, s2 in zip(shape1, shape2)
-        )
+    for key in union_keys:
+        has_key1 = key in tokens1.slices
+        has_key2 = key in tokens2.slices
+
+        if has_key1 and has_key2:
+            shape1 = tokens1.slices[key].event_shape
+            shape2 = tokens2.slices[key].event_shape
+            # Element-wise max
+            max_shape = tuple(
+                max(s1, s2) for s1, s2 in zip(shape1, shape2)
+            )
+        elif has_key1:
+            max_shape = tokens1.slices[key].event_shape
+        else:
+            max_shape = tokens2.slices[key].event_shape
+
         max_event_shapes[key] = max_shape
 
     # Build new slices with max event shapes
     new_slices: Dict[str, SliceInfo] = {}
     offset = 0
-    for key in tokens1.key_order:
+    for key in union_keys:
         event_shape = max_event_shapes[key]
         n_tokens = 1
         for dim in event_shape:
             n_tokens *= dim
 
-        # Use batch_shape from tokens1 (should be same for both)
-        batch_shape = tokens1.slices[key].batch_shape
+        # Use batch_shape from whichever token has this key
+        if key in tokens1.slices:
+            batch_shape = tokens1.slices[key].batch_shape
+        else:
+            batch_shape = tokens2.slices[key].batch_shape
 
         new_slices[key] = SliceInfo(
             offset=offset,
@@ -168,6 +178,7 @@ def combine_tokens(tokens1: Tokens, tokens2: Tokens) -> Tokens:
         padding_mask=combined_padding_mask,
         functional_inputs=combined_func_inputs,
         slices=new_slices,
+        labeller=tokens1.labeller,
         independence=tokens1.independence
     )
 
@@ -244,19 +255,9 @@ def _build_combined_labels(
     Array
         Combined labels array
     """
-    # Build new labels based on new_slices
-    labels_list = []
-    for key in tokens1.key_order:
-        event_shape = new_slices[key].event_shape
-        n_tokens = 1
-        for dim in event_shape:
-            n_tokens *= dim
-        key_labels = jnp.full(
-            n_tokens, tokens1.label_map[key], dtype=jnp.int32
-        )
-        labels_list.append(key_labels)
-
-    labels_1d = jnp.concatenate(labels_list)
+    # Build new labels using labeller on new_slices
+    # Use tokens1's labeller (both should have compatible labellers)
+    labels_1d = tokens1.labeller.label(new_slices)
 
     # Broadcast to combined sample shape
     sample_ndims = len(tokens1.sample_shape)
@@ -308,6 +309,7 @@ def _build_combined_padding_mask(
     def _build_padding_for_tokens(tokens: Tokens, n_samples: int) -> Array:
         mask = jnp.zeros((n_samples, max_n_tokens), dtype=jnp.int32)
 
+        # Only mark real tokens for keys that exist in this token
         for key in tokens.key_order:
             orig_event_shape = tokens.slices[key].event_shape
 

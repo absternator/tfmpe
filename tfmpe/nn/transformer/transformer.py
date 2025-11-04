@@ -63,8 +63,8 @@ class Transformer(nnx.Module):
         self.config = config
         self.value_dim = tokens.data.shape[-1]
 
-        # Deduce n_labels from tokens' key_order length
-        n_labels = len(tokens.key_order)
+        # Deduce n_labels from labeller
+        n_labels = tokens.labeller.n_labels
         functional_inputs_dim = (
             tokens.functional_inputs.shape[-1]
             if tokens.functional_inputs is not None

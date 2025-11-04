@@ -11,7 +11,7 @@ import jax.numpy as jnp
 from jax.tree_util import register_pytree_node_class
 from jaxtyping import Array
 
-from .flatten import flatten_pytree, update_flat_array
+from .flatten import flatten_pytree
 from .utils import Independence, SliceInfo, Labeller
 from .functional_inputs import flatten_functional_inputs
 from .masks import build_self_attention_mask
@@ -25,7 +25,7 @@ class Tokens:
     Unified container for structured token data.
 
     Stores all parameters and observations in a single flattened array,
-    enabling dynamic slicing into subsets via key selection.
+    with metadata for efficient decoding to structured format.
 
     Attributes
     ----------
@@ -44,6 +44,8 @@ class Tokens:
         n_total_tokens, max_batch_size)
     slices : Dict[str, SliceInfo]
         Metadata per key mapping name to SliceInfo
+    labeller : Labeller
+        Labeller instance for generating labels for token keys
     independence : Independence
         Independence specification controlling attention patterns between
         tokens. See Independence class for details.
@@ -55,6 +57,7 @@ class Tokens:
     padding_mask: Optional[Array]
     functional_inputs: Optional[Array]
     slices: Dict[str, SliceInfo]
+    labeller: Labeller
     independence: Optional[Independence] = None
 
     @property
@@ -86,8 +89,8 @@ class Tokens:
     def from_pytree(
         cls,
         data: Dict[str, Array],
-        labeller: Labeller,
-        independence: Independence,
+        labeller: Optional[Labeller] = None,
+        independence: Optional[Independence] = None,
         functional_inputs: Optional[Dict[str, Array]] = None,
         sample_ndims: int = 0,
         batch_ndims: Optional[Dict[str, int]] = None,
@@ -102,11 +105,12 @@ class Tokens:
         data : Dict[str, Array]
             Dictionary of parameter arrays. Each array should have shape
             (*sample_dims, *event_dims, *batch_dims).
-        labeller : Labeller
-            Labeller instance for generating consistent labels across tokens
-        independence : Independence
+        labeller : Optional[Labeller], optional
+            Labeller instance for generating consistent labels across tokens.
+            If None, creates a default labeller with sequential indices.
+        independence : Optional[Independence], optional
             Independence specification controlling attention patterns between
-            tokens. See Independence class for details.
+            tokens. If None, creates default Independence().
         functional_inputs : Optional[Dict[str, Array]], optional
             Dictionary of functional input arrays matching data structure
         sample_ndims : int, optional
@@ -123,6 +127,14 @@ class Tokens:
         # Default batch_ndims to 1 for all keys
         if batch_ndims is None:
             batch_ndims = {key: 1 for key in data.keys()}
+
+        # Create default labeller if not provided
+        if labeller is None:
+            labeller = Labeller.for_keys(list(data.keys()))
+
+        # Create default independence if not provided
+        if independence is None:
+            independence = Independence()
 
         # Flatten the PyTree
         flat_data, slices = flatten_pytree(
@@ -170,6 +182,7 @@ class Tokens:
             padding_mask=None,
             functional_inputs=func_inputs_flat,
             slices=slices,
+            labeller=labeller,
             independence=independence
         )
 
@@ -228,204 +241,6 @@ class Tokens:
             keys
         )
 
-    def select_tokens(self, keys: List[str]) -> 'Tokens':
-        """
-        Create sliced Tokens selecting specified keys.
-
-        Returns a new Tokens object containing only the selected keys,
-        with slices re-indexed to start at 0.
-
-        Parameters
-        ----------
-        keys : List[str]
-            Keys to include in the selection
-
-        Returns
-        -------
-        Tokens
-            New Tokens object with only selected keys
-
-        Raises
-        ------
-        KeyError
-            If any key in keys is not present in this Tokens object
-        ValueError
-            If keys list is empty
-        """
-        if not keys:
-            raise ValueError("Cannot select empty key list")
-
-        # Validate all keys exist
-        for key in keys:
-            if key not in self.key_order:
-                raise KeyError(
-                    f"Key '{key}' not found. "
-                    f"Available keys: {self.key_order}"
-                )
-
-        # Get ordered keys (respecting parent's key_order)
-        ordered_selected = [
-            k for k in self.key_order if k in keys
-        ]
-
-        # Collect indices for each selected key
-        indices_list = []
-        for key in ordered_selected:
-            slice_info = self.slices[key]
-            offset = slice_info.offset
-            event_shape = slice_info.event_shape
-
-            # Compute number of tokens for this key
-            n_tokens = 1
-            for dim in event_shape:
-                n_tokens *= dim
-
-            # Add indices for this key's tokens
-            key_indices = jnp.arange(offset, offset + n_tokens)
-            indices_list.append(key_indices)
-
-        indices = jnp.concatenate(indices_list)
-
-        # Extract sliced data
-        sample_ndims = len(self.sample_shape)
-        if sample_ndims > 0:
-            sliced_data = self.data[..., indices, :]
-        else:
-            sliced_data = self.data[indices, :]
-
-        # Extract sliced labels
-        if sample_ndims > 0:
-            sliced_labels = self.labels[..., indices]
-        else:
-            sliced_labels = self.labels[indices]
-
-        # Extract sliced self-attention mask
-        sliced_self_attention_mask = (
-            self.self_attention_mask[jnp.ix_(indices, indices)]
-        )
-
-        # Extract sliced padding mask
-        sliced_padding_mask = None
-        if self.padding_mask is not None:
-            if sample_ndims > 0:
-                sliced_padding_mask = self.padding_mask[..., indices]
-            else:
-                sliced_padding_mask = self.padding_mask[indices]
-
-        # Extract sliced functional inputs
-        sliced_functional_inputs = None
-        if self.functional_inputs is not None:
-            if sample_ndims > 0:
-                sliced_functional_inputs = (
-                    self.functional_inputs[..., indices, :]
-                )
-            else:
-                sliced_functional_inputs = (
-                    self.functional_inputs[indices, :]
-                )
-
-        # Re-index slice metadata to start at 0
-        reindexed_slices = {}
-        current_offset = 0
-        for key in ordered_selected:
-            slice_info = self.slices[key]
-            n_tokens = 1
-            for dim in slice_info.event_shape:
-                n_tokens *= dim
-            reindexed_slices[key] = slice_info._replace(
-                offset=current_offset
-            )
-            current_offset += n_tokens
-
-        # Return new Tokens with sliced data and re-indexed metadata
-        return Tokens(
-            data=sliced_data,
-            labels=sliced_labels,
-            self_attention_mask=sliced_self_attention_mask,
-            padding_mask=sliced_padding_mask,
-            functional_inputs=sliced_functional_inputs,
-            slices=reindexed_slices,
-            independence=self.independence
-        )
-
-    def with_values(self, **key_values: Array) -> 'Tokens':
-        """
-        Create new Tokens with specified keys replaced by new values.
-
-        The new values are re-flattened and inserted at the correct
-        offsets in the unified array.
-
-        Parameters
-        ----------
-        **key_values : Array
-            Keyword arguments mapping key names to new value arrays
-
-        Returns
-        -------
-        Tokens
-            New Tokens object with updated values
-
-        Raises
-        ------
-        KeyError
-            If any key is not present in this Tokens object
-        ValueError
-            If any new value has incompatible shape
-
-        Examples
-        --------
-        >>> new_tokens = tokens.with_values(mu=new_mu_samples)
-        >>> new_tokens = tokens.with_values(
-        ...     mu=new_mu,
-        ...     sigma=new_sigma
-        ... )
-        """
-        # Validate all keys exist
-        for key in key_values:
-            if key not in self.key_order:
-                raise KeyError(
-                    f"Key '{key}' not found. "
-                    f"Available keys: {self.key_order}"
-                )
-
-        # Start with current data
-        new_data = self.data
-
-        # Update each key
-        for key, new_value in key_values.items():
-            # Validate shape matches expected
-            slice_info = self.slices[key]
-            expected_shape = (
-                self.sample_shape +
-                slice_info.event_shape +
-                slice_info.batch_shape
-            )
-
-            if new_value.shape != expected_shape:
-                raise ValueError(
-                    f"Shape mismatch for key '{key}': "
-                    f"expected {expected_shape}, got {new_value.shape}"
-                )
-
-            # Update the flat array
-            new_data = update_flat_array(
-                new_data,
-                self.slices,
-                key,
-                new_value
-            )
-
-        # Create new Tokens with updated data
-        return Tokens(
-            data=new_data,
-            labels=self.labels,
-            self_attention_mask=self.self_attention_mask,
-            padding_mask=self.padding_mask,
-            functional_inputs=self.functional_inputs,
-            slices=self.slices,
-            independence=self.independence
-        )
-
     def tree_flatten(self) -> Tuple[Tuple, Dict[str, Any]]:
         """
         Flatten Tokens for JAX PyTree operations.
@@ -446,6 +261,7 @@ class Tokens:
         aux_data = {
             'self_attention_mask': self.self_attention_mask,
             'slices': self.slices,
+            'labeller': self.labeller,
             'independence': self.independence
         }
         return (children, aux_data)

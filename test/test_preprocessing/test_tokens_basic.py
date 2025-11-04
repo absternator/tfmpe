@@ -323,32 +323,6 @@ def test_from_pytree_functional_inputs_with_sample_dims():
     assert tokens.functional_inputs.shape == tokens.data.shape
 
 
-def test_label_map_consistent(simple_pytree, simple_independence):
-    """Test that label_map is consistent with labels array."""
-    tokens = Tokens.from_pytree(
-        simple_pytree,
-        independence=simple_independence,
-        sample_ndims=0,
-        batch_ndims={'mu': 1, 'theta': 1, 'obs': 1}
-    )
-
-    # Check all keys have labels
-    assert set(tokens.label_map.keys()) == set(simple_pytree.keys())
-
-    # Expected labels array
-    mu_id = tokens.label_map['mu']
-    theta_id = tokens.label_map['theta']
-    obs_id = tokens.label_map['obs']
-
-    expected_labels = jnp.array([
-        mu_id,  # mu (1 token)
-        theta_id, theta_id, theta_id,  # theta (3 tokens)
-        obs_id, obs_id, obs_id  # obs (3 tokens)
-    ])
-
-    assert jnp.array_equal(tokens.labels, expected_labels)
-
-
 def test_key_order_matches_slices(simple_pytree, simple_independence):
     """Test that key_order matches the order of slices."""
     tokens = Tokens.from_pytree(

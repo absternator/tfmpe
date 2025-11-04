@@ -11,6 +11,7 @@ from tfmpe.nn.transformer.embedding import (
     Embedding,
 )
 from tfmpe.preprocessing.tokens import Tokens
+from tfmpe.preprocessing.utils import Labeller
 
 
 class TestGaussianFourierEmbedding:
@@ -121,8 +122,7 @@ class TestEmbedding:
             padding_mask=None,
             functional_inputs=None,
             slices={},
-            label_map={},
-            key_order=[],
+            labeller=Labeller(label_map={'dummy': 0}),
         )
 
     @pytest.fixture
@@ -143,8 +143,7 @@ class TestEmbedding:
             padding_mask=None,
             functional_inputs=functional_inputs,
             slices={},
-            label_map={},
-            key_order=[],
+            labeller=Labeller(label_map={'dummy': 0}),
         )
 
     def test_output_shape_without_functional_inputs(

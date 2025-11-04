@@ -164,7 +164,7 @@ class TestPyTreeRegistration:
 
         tokens = Tokens.from_pytree(
             data,
-            simple_independence,
+            independence=simple_independence,
             sample_ndims=1
         )
 
@@ -180,7 +180,7 @@ class TestPyTreeRegistration:
             )
         )
         assert batched.slices == tokens.slices
-        assert batched.label_map == tokens.label_map
+        assert batched.labeller == tokens.labeller
         assert batched.key_order == tokens.key_order
 
         assert batched.data.shape[0] == 2
@@ -207,7 +207,7 @@ class TestPyTreeRegistration:
 
         tokens = Tokens.from_pytree(
             data,
-            simple_independence,
+            independence=simple_independence,
             sample_ndims=1
         )
 
@@ -259,7 +259,7 @@ class TestBatchingWithFunctionalInputs:
 
         tokens = Tokens.from_pytree(
             data,
-            simple_independence,
+            independence=simple_independence,
             functional_inputs=func_inputs,
             sample_ndims=1
         )
@@ -286,7 +286,11 @@ class TestBatchingWithFunctionalInputs:
         obs = mock_simulator_fn(k2, params)
         data = params | obs
 
-        tokens = Tokens.from_pytree(data, simple_independence, sample_ndims=1)
+        tokens = Tokens.from_pytree(
+            data,
+            independence=simple_independence,
+            sample_ndims=1
+        )
 
         batched = jax.tree.map(
             lambda x: x.reshape((2, 5) + x.shape[1:]),

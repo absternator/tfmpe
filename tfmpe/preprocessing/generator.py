@@ -10,7 +10,7 @@ import jax.random as jr
 from jaxtyping import Array
 
 from .tokens import Tokens
-from .utils import Independence
+from .utils import Independence, Labeller
 
 
 class TokenGenerator:
@@ -95,7 +95,8 @@ class TokenGenerator:
 
             tokens = Tokens.from_pytree(
                 data,
-                self.independence,
+                labeller=None,
+                independence=self.independence,
                 functional_inputs=func_inputs,
                 sample_ndims=1
             )

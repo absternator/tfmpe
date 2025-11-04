@@ -5,7 +5,7 @@ import jax.numpy as jnp
 import pytest
 
 from tfmpe.preprocessing.tokens import Tokens
-from tfmpe.preprocessing.utils import SliceInfo
+from tfmpe.preprocessing.utils import SliceInfo, Labeller
 
 
 def create_mock_tokens(data: jnp.ndarray) -> Tokens:
@@ -34,8 +34,7 @@ def create_mock_tokens(data: jnp.ndarray) -> Tokens:
             event_shape=(),
             batch_shape=(batch_size,)
         )},
-        label_map={'x': 0},
-        key_order=['x'],
+        labeller=Labeller(label_map={'x': 0}),
         independence=None,
     )
 

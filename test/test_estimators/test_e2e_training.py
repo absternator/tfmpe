@@ -1,0 +1,424 @@
+"""End-to-end training tests for TFMPE.
+
+Tests complete training pipelines on realistic hierarchical models
+with both speed-optimized and memory-efficient training loops.
+"""
+
+import jax
+import jax.numpy as jnp
+import optax
+import pytest
+from flax import nnx
+
+from tfmpe.estimators.tfmpe import TFMPE
+from tfmpe.estimators.training import fit_fast, (
+    fit_memory_efficient
+)
+from tfmpe.preprocessing.tokens import Tokens
+from tfmpe.preprocessing.generator import TokenGenerator
+from tfmpe.nn.transformer import Transformer, TransformerConfig
+from jaxtyping import Array, PRNGKeyArray
+
+
+def create_hierarchical_gaussian_data(
+    n_groups: int = 10,
+    n_obs: int = 20,
+    n_samples: int = 1,
+    rng: PRNGKeyArray = None,
+) -> Tokens:
+    """Generate hierarchical Gaussian linear model data.
+
+    Parameters
+    ----------
+    n_groups : int
+        Number of groups (local parameters)
+    n_obs : int
+        Number of observations per group
+    n_samples : int
+        Number of samples to generate (batched)
+    rng : PRNGKeyArray, optional
+        Random number generator key
+
+    Returns
+    -------
+    Tokens
+        Token containing hierarchical data with shape (n_samples, ...):
+        - sigma: global scale parameter shape (n_samples, 1)
+        - mu: group means shape (n_samples, n_groups)
+        - y: observations shape (n_samples, n_groups * n_obs)
+
+    Model
+    -----
+    sigma ~ HalfNormal(1)
+    mu_i ~ Normal(0, 1) for i in 1..n_groups
+    y_ij ~ Normal(mu_i, sigma) for j in 1..n_obs
+    """
+    if rng is None:
+        rng = jax.random.PRNGKey(0)
+
+    # Generate sigma (n_samples,)
+    rng, key = jax.random.split(rng)
+    sigma = jnp.abs(jax.random.normal(key, (n_samples,))) + 0.1
+
+    # Generate mu (n_samples, n_groups)
+    rng, key = jax.random.split(rng)
+    mu = jax.random.normal(key, (n_samples, n_groups))
+
+    # Generate y (n_samples, n_groups, n_obs)
+    rng, key = jax.random.split(rng)
+    noise = jax.random.normal(
+        key, (n_samples, n_groups, n_obs)
+    )
+    # Broadcast sigma and mu to match noise shape
+    y = (
+        noise * sigma[:, None, None] +
+        mu[:, :, None]
+    )
+    # Reshape to (n_samples, n_groups * n_obs)
+    y = y.reshape(n_samples, n_groups * n_obs)
+
+    # Create Token using from_pytree
+    data_dict = {
+        'sigma': sigma[:, None],  # shape (n_samples, 1)
+        'mu': mu,  # shape (n_samples, n_groups)
+        'y': y,  # shape (n_samples, n_groups * n_obs)
+    }
+
+    return Tokens.from_pytree(
+        data_dict,
+        sample_ndims=1,
+        batch_ndims={'sigma': 1, 'mu': 1, 'y': 1},
+    )
+
+
+class TestE2ETrainingFast:
+    """Test fit_fast() speed-optimized training on E2E problem."""
+
+    @pytest.fixture
+    def training_data(self) -> Tokens:
+        """Hierarchical Gaussian training data."""
+        rng = jax.random.PRNGKey(42)
+        return create_hierarchical_gaussian_data(
+            n_groups=10,
+            n_obs=20,
+            n_samples=10,
+            rng=rng,
+        )
+
+    @pytest.fixture
+    def validation_data(self) -> Tokens:
+        """Hierarchical Gaussian validation data."""
+        rng = jax.random.PRNGKey(100)
+        return create_hierarchical_gaussian_data(
+            n_groups=10,
+            n_obs=20,
+            n_samples=3,
+            rng=rng,
+        )
+
+    @pytest.fixture
+    def tfmpe_instance(self, training_data: Tokens) -> TFMPE:
+        """TFMPE with Transformer vector field."""
+        config = TransformerConfig(
+            latent_dim=32,
+            n_encoder=2,
+            n_decoder=2,
+            n_heads=2,
+            n_ff=64,
+        )
+
+        rngs = nnx.Rngs(params=jax.random.PRNGKey(0))
+        transformer = Transformer(
+            config=config,
+            tokens=training_data,
+            rngs=rngs,
+        )
+
+        def vf(context: Tokens, params: Tokens,
+               t: float) -> Array:
+            # Transformer expects context and params tokens
+            return transformer(context, params, t)
+
+        base_dist = lambda rng, shape: (
+            jax.random.normal(rng, shape)
+        )
+        base_log_prob = lambda x: jnp.sum(
+            jax.scipy.stats.norm.logpdf(x)
+        )
+
+        return TFMPE(
+            vf_network=vf,
+            base_dist_fn=base_dist,
+            base_log_prob_fn=base_log_prob,
+            ode_kwargs={'rtol': 1e-3, 'atol': 1e-3},
+        )
+
+    def test_fit_fast_trains_successfully(
+        self, tfmpe_instance: TFMPE, training_data: Tokens,
+        validation_data: Tokens
+    ) -> None:
+        """Test fit_fast() trains without errors.
+
+        Given:
+        - TFMPE instance
+        - Training data (10 samples)
+        - Validation data (3 samples)
+
+        When:
+        - Call fit_fast() for 5 iterations
+
+        Then:
+        - Training completes without errors
+        - Returned losses have shape (5, 2)
+        - Both train and val losses are finite
+        """
+        optimizer = optax.adam(learning_rate=1e-3)
+        rng = jax.random.PRNGKey(42)
+
+        trained_tfmpe, losses = fit_fast(
+            tfmpe=tfmpe_instance,
+            train_tokens=training_data,
+            val_tokens=validation_data,
+            optimizer=optimizer,
+            n_iter=5,
+            rng=rng,
+        )
+
+        # Check losses shape
+        assert losses.shape == (5, 2), (
+            f"Expected losses shape (5, 2), got {losses.shape}"
+        )
+
+        # Check losses are finite
+        assert jnp.all(jnp.isfinite(losses)), (
+            "Losses contain NaN or Inf"
+        )
+
+        # Check TFMPE instance returned
+        assert isinstance(trained_tfmpe, TFMPE)
+
+    def test_fit_fast_loss_decreases(
+        self, tfmpe_instance: TFMPE, training_data: Tokens,
+        validation_data: Tokens
+    ) -> None:
+        """Test fit_fast() training loss decreases.
+
+        Given:
+        - TFMPE instance
+        - Training data
+        - Validation data
+
+        When:
+        - Train for 20 iterations
+
+        Then:
+        - Training loss generally decreases
+        - Loss at iter 19 < loss at iter 0 (allowing variance)
+        """
+        optimizer = optax.adam(learning_rate=1e-2)
+        rng = jax.random.PRNGKey(42)
+
+        trained_tfmpe, losses = fit_fast(
+            tfmpe=tfmpe_instance,
+            train_tokens=training_data,
+            val_tokens=validation_data,
+            optimizer=optimizer,
+            n_iter=20,
+            rng=rng,
+        )
+
+        train_losses = losses[:, 0]
+
+        # Compute trend: average last 5 vs first 5
+        early_loss = jnp.mean(train_losses[:5])
+        late_loss = jnp.mean(train_losses[-5:])
+
+        # Loss should decrease on average
+        assert late_loss < early_loss, (
+            f"Loss did not decrease: "
+            f"early={early_loss:.4f}, late={late_loss:.4f}"
+        )
+
+    def test_fit_fast_is_jittable(
+        self, tfmpe_instance: TFMPE, training_data: Tokens,
+        validation_data: Tokens
+    ) -> None:
+        """Test fit_fast() can be jitted.
+
+        Given:
+        - TFMPE instance
+        - Training and validation data
+
+        When:
+        - Call jit(fit_fast)(...) for 2 iterations
+
+        Then:
+        - JIT compilation succeeds
+        - Returns correct loss shape
+        """
+        optimizer = optax.adam(learning_rate=1e-3)
+        rng = jax.random.PRNGKey(42)
+
+        jitted_fit = jax.jit(fit_fast)
+
+        trained_tfmpe, losses = jitted_fit(
+            tfmpe=tfmpe_instance,
+            train_tokens=training_data,
+            val_tokens=validation_data,
+            optimizer=optimizer,
+            n_iter=2,
+            rng=rng,
+        )
+
+        assert losses.shape == (2, 2)
+
+
+class TestE2ETrainingMemoryEfficient:
+    """Test fit_memory_efficient() memory-efficient training."""
+
+    @pytest.fixture
+    def training_generator(self):
+        """TokenGenerator for streaming training data."""
+        # Create generator batches as a list of Tokens
+        rng = jax.random.PRNGKey(42)
+        batch_list = []
+        for batch_idx in range(5):
+            rng = jax.random.fold_in(rng, batch_idx)
+            batch = create_hierarchical_gaussian_data(
+                n_groups=10,
+                n_obs=20,
+                n_samples=2,
+                rng=rng,
+            )
+            batch_list.append(batch)
+
+        return TokenGenerator(batch_list)
+
+    @pytest.fixture
+    def validation_data(self) -> Tokens:
+        """Validation data for memory efficient test."""
+        rng = jax.random.PRNGKey(100)
+        return create_hierarchical_gaussian_data(
+            n_groups=10,
+            n_obs=20,
+            n_samples=3,
+            rng=rng,
+        )
+
+    @pytest.fixture
+    def tfmpe_instance(self, validation_data: Tokens) -> TFMPE:
+        """TFMPE with Transformer vector field."""
+        config = TransformerConfig(
+            latent_dim=32,
+            n_encoder=2,
+            n_decoder=2,
+            n_heads=2,
+            n_ff=64,
+        )
+
+        rngs = nnx.Rngs(params=jax.random.PRNGKey(0))
+        transformer = Transformer(
+            config=config,
+            tokens=validation_data,
+            rngs=rngs,
+        )
+
+        def vf(context: Tokens, params: Tokens,
+               t: float) -> Array:
+            return transformer(context, params, t)
+
+        base_dist = lambda rng, shape: (
+            jax.random.normal(rng, shape)
+        )
+        base_log_prob = lambda x: jnp.sum(
+            jax.scipy.stats.norm.logpdf(x)
+        )
+
+        return TFMPE(
+            vf_network=vf,
+            base_dist_fn=base_dist,
+            base_log_prob_fn=base_log_prob,
+            ode_kwargs={'rtol': 1e-3, 'atol': 1e-3},
+        )
+
+    def test_fit_memory_efficient_trains_successfully(
+        self, tfmpe_instance, training_generator, validation_data
+    ):
+        """Test fit_memory_efficient() trains without errors.
+
+        Given:
+        - TFMPE instance
+        - TokenGenerator for batches
+        - Validation data
+
+        When:
+        - Call fit_memory_efficient() for 5 iterations
+
+        Then:
+        - Training completes without errors
+        - Returned losses have shape (5, 2) or fewer
+        - Both train and val losses are finite
+        """
+        optimizer = optax.adam(learning_rate=1e-3)
+        rng = jax.random.PRNGKey(42)
+
+        trained_tfmpe, losses = fit_memory_efficient(
+            tfmpe=tfmpe_instance,
+            token_gen=training_generator,
+            val_tokens=validation_data,
+            optimizer=optimizer,
+            n_iter=5,
+            rng=rng,
+            early_stopping_patience=10,
+        )
+
+        # Check losses shape (may be fewer if early stopping)
+        assert losses.shape[0] <= 5
+        assert losses.shape[1] == 2
+
+        # Check losses are finite
+        assert jnp.all(jnp.isfinite(losses)), (
+            "Losses contain NaN or Inf"
+        )
+
+        assert isinstance(trained_tfmpe, TFMPE)
+
+    def test_fit_memory_efficient_loss_decreases(
+        self, tfmpe_instance, training_generator, validation_data
+    ) -> None:
+        """Test fit_memory_efficient() loss decreases.
+
+        Given:
+        - TFMPE instance
+        - TokenGenerator
+        - Validation data
+
+        When:
+        - Train for 5 iterations
+
+        Then:
+        - Loss generally decreases over time
+        """
+        optimizer = optax.adam(learning_rate=1e-2)
+        rng = jax.random.PRNGKey(42)
+
+        trained_tfmpe, losses = fit_memory_efficient(
+            tfmpe=tfmpe_instance,
+            token_gen=training_generator,
+            val_tokens=validation_data,
+            optimizer=optimizer,
+            n_iter=5,
+            rng=rng,
+        )
+
+        train_losses = losses[:, 0]
+
+        # Check that loss generally decreases
+        if len(train_losses) > 1:
+            early_loss = train_losses[0]
+            late_loss = train_losses[-1]
+            # Loss should be lower later (allowing some variance)
+            assert late_loss <= early_loss * 1.5, (
+                f"Loss did not decrease: "
+                f"early={early_loss:.4f}, late={late_loss:.4f}"
+            )

@@ -11,11 +11,12 @@ import pytest
 from flax import nnx
 
 from tfmpe.estimators.tfmpe import TFMPE
-from tfmpe.estimators.training import fit_fast, (
-    fit_memory_efficient
+from tfmpe.estimators.training import (
+    fit_fast, fit_memory_efficient
 )
 from tfmpe.preprocessing.tokens import Tokens
 from tfmpe.preprocessing.generator import TokenGenerator
+from tfmpe.preprocessing.utils import Independence
 from tfmpe.nn.transformer import Transformer, TransformerConfig
 from jaxtyping import Array, PRNGKeyArray
 
@@ -279,20 +280,45 @@ class TestE2ETrainingMemoryEfficient:
     @pytest.fixture
     def training_generator(self):
         """TokenGenerator for streaming training data."""
-        # Create generator batches as a list of Tokens
-        rng = jax.random.PRNGKey(42)
-        batch_list = []
-        for batch_idx in range(5):
-            rng = jax.random.fold_in(rng, batch_idx)
-            batch = create_hierarchical_gaussian_data(
-                n_groups=10,
-                n_obs=20,
-                n_samples=2,
-                rng=rng,
-            )
-            batch_list.append(batch)
+        n_groups = 10
+        n_obs = 20
 
-        return TokenGenerator(batch_list)
+        def prior_fn(
+            key: PRNGKeyArray, n_samples: int
+        ) -> dict:
+            """Generate parameters: sigma ~ HalfNormal(1),
+            mu ~ Normal(0, 1)."""
+            k1, k2 = jax.random.split(key)
+            sigma = jnp.abs(
+                jax.random.normal(k1, (n_samples, 1))
+            ) + 0.1
+            mu = jax.random.normal(k2, (n_samples, n_groups))
+            return {'sigma': sigma, 'mu': mu}
+
+        def simulator_fn(
+            key: PRNGKeyArray, params: dict
+        ) -> dict:
+            """Generate observations: y ~ Normal(mu, sigma)."""
+            n_samples = params['sigma'].shape[0]
+            noise = jax.random.normal(
+                key, (n_samples, n_groups, n_obs)
+            )
+            y = (
+                noise * params['sigma'][:, None, None] +
+                params['mu'][:, :, None]
+            )
+            y = y.reshape(n_samples, n_groups * n_obs)
+            return {'y': y}
+
+        return TokenGenerator(
+            prior_fn=prior_fn,
+            simulator_fn=simulator_fn,
+            functional_input_fn=None,
+            independence={},
+            n_samples=10,
+            batch_size=2,
+            seed=42,
+        )
 
     @pytest.fixture
     def validation_data(self) -> Tokens:

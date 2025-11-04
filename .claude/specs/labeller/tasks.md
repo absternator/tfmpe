@@ -60,7 +60,7 @@ Each task is designed to:
   - _Leverage: fixtures from conftest.py, test patterns from test_tokens_dynamic.py_
   - _Requirements: 2.1, 2.2, 2.3, 2.4_
 
-- [ ] 4. Add Labeller to preprocessing module exports in tfmpe/preprocessing/__init__.py
+- [x] 4. Add Labeller to preprocessing module exports in tfmpe/preprocessing/__init__.py
   - File: `tfmpe/preprocessing/__init__.py`
   - Add `Labeller` to imports from `utils`
   - Add `Labeller` to `__all__` list
@@ -68,7 +68,7 @@ Each task is designed to:
   - _Leverage: existing module structure_
   - _Requirements: 1.1_
 
-- [ ] 5. Remove label_map field from Tokens dataclass in tfmpe/preprocessing/tokens.py
+- [x] 5. Remove label_map field from Tokens dataclass in tfmpe/preprocessing/tokens.py
   - File: `tfmpe/preprocessing/tokens.py`
   - Remove `label_map: Dict[str, int]` field definition (line 62-63)
   - Remove `label_map` construction from `from_pytree()` (line 129)
@@ -80,7 +80,7 @@ Each task is designed to:
   - _Leverage: existing Tokens structure_
   - _Requirements: 3.1_
 
-- [ ] 6. Add key_order property to Tokens class in tfmpe/preprocessing/tokens.py
+- [x] 6. Add key_order property to Tokens class in tfmpe/preprocessing/tokens.py
   - File: `tfmpe/preprocessing/tokens.py`
   - Remove `key_order: List[str]` field definition (line 49-50)
   - Remove `key_order` construction from `from_pytree()` (line 126)
@@ -148,7 +148,7 @@ Each task is designed to:
   - _Leverage: Tokens.from_pytree() and fixtures_
   - _Requirements: 5.2_
 
-- [ ] 12. Verify pyright type checking passes in tfmpe/
+- [x] 12. Verify pyright type checking passes in tfmpe/
   - Command: `pyright tfmpe/preprocessing/`
   - Ensure no new type errors introduced by:
     - Labeller type annotations
@@ -159,7 +159,7 @@ Each task is designed to:
   - _Leverage: existing pyright configuration_
   - _Requirements: Non-functional (Maintainability)_
 
-- [ ] 13. Run all test suites to verify integration in test/
+- [x] 13. Run all test suites to verify integration in test/
   - Command: `python -m pytest test/` (all tests)
   - Verify all tests pass including:
     - test_preprocessing/ (new Labeller tests, updated Tokens tests)

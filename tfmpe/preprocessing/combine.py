@@ -168,8 +168,6 @@ def combine_tokens(tokens1: Tokens, tokens2: Tokens) -> Tokens:
         padding_mask=combined_padding_mask,
         functional_inputs=combined_func_inputs,
         slices=new_slices,
-        label_map=tokens1.label_map,
-        key_order=tokens1.key_order,
         independence=tokens1.independence
     )
 

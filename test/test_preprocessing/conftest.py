@@ -3,7 +3,7 @@
 import jax.numpy as jnp
 import pytest
 
-from tfmpe.preprocessing.utils import Independence
+from tfmpe.preprocessing.utils import Independence, Labeller
 
 
 @pytest.fixture
@@ -24,3 +24,9 @@ def simple_independence():
         cross=[('mu', 'obs'), ('obs', 'mu')],
         cross_local=[('theta', 'obs', None)]
     )
+
+
+@pytest.fixture
+def simple_labeller():
+    """Labeller for simple hierarchical structure."""
+    return Labeller(label_map={'mu': 0, 'theta': 1, 'obs': 2})

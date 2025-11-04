@@ -12,10 +12,11 @@ from tfmpe.preprocessing.masks import build_cross_attention_mask
 
 
 @pytest.fixture
-def tokens_simple(simple_pytree, simple_independence):
+def tokens_simple(simple_pytree, simple_labeller, simple_independence):
     """Create Tokens object from simple pytree."""
     return Tokens.from_pytree(
         simple_pytree,
+        simple_labeller,
         independence=simple_independence,
         sample_ndims=0,
         batch_ndims={'mu': 1, 'theta': 1, 'obs': 1}
@@ -226,7 +227,6 @@ def test_with_values_preserves_metadata(tokens_simple):
 
     # Metadata should be identical
     assert new_tokens.slices == tokens_simple.slices
-    assert new_tokens.label_map == tokens_simple.label_map
     assert new_tokens.key_order == tokens_simple.key_order
 
     # Masks should be identical

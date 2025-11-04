@@ -12,7 +12,7 @@ from jax.tree_util import register_pytree_node_class
 from jaxtyping import Array
 
 from .flatten import flatten_pytree, update_flat_array
-from .utils import Independence, SliceInfo
+from .utils import Independence, SliceInfo, Labeller
 from .functional_inputs import flatten_functional_inputs
 from .masks import build_self_attention_mask
 from .reconstruct import decode_pytree, decode_pytree_keys
@@ -44,10 +44,6 @@ class Tokens:
         n_total_tokens, max_batch_size)
     slices : Dict[str, SliceInfo]
         Metadata per key mapping name to SliceInfo
-    label_map : Dict[str, int]
-        Mapping from key names to label integers
-    key_order : List[str]
-        Ordered list of keys (matches slice order)
     independence : Independence
         Independence specification controlling attention patterns between
         tokens. See Independence class for details.
@@ -59,8 +55,6 @@ class Tokens:
     padding_mask: Optional[Array]
     functional_inputs: Optional[Array]
     slices: Dict[str, SliceInfo]
-    label_map: Dict[str, int]
-    key_order: List[str]
     independence: Optional[Independence] = None
 
     @property
@@ -76,10 +70,23 @@ class Tokens:
         sample_ndims = len(self.data.shape) - 2  # Remove event and batch
         return self.data.shape[:sample_ndims]
 
+    @property
+    def key_order(self) -> List[str]:
+        """
+        Get ordered list of keys from slices.
+
+        Returns
+        -------
+        List[str]
+            Ordered list of key names (matches slice offset order)
+        """
+        return list(self.slices.keys())
+
     @classmethod
     def from_pytree(
         cls,
         data: Dict[str, Array],
+        labeller: Labeller,
         independence: Independence,
         functional_inputs: Optional[Dict[str, Array]] = None,
         sample_ndims: int = 0,
@@ -95,6 +102,8 @@ class Tokens:
         data : Dict[str, Array]
             Dictionary of parameter arrays. Each array should have shape
             (*sample_dims, *event_dims, *batch_dims).
+        labeller : Labeller
+            Labeller instance for generating consistent labels across tokens
         independence : Independence
             Independence specification controlling attention patterns between
             tokens. See Independence class for details.
@@ -122,27 +131,12 @@ class Tokens:
             batch_ndims=batch_ndims
         )
 
-        # Create key order from slices (sorted by offset)
-        key_order = sorted(slices.keys(), key=lambda k: slices[k].offset)
-
-        # Create label map and labels array
-        label_map = {key: i for i, key in enumerate(key_order)}
-
         # Build labels array
         total_tokens = flat_data.shape[sample_ndims]
         sample_shape = flat_data.shape[:sample_ndims]
 
-        # Create labels for each token
-        labels_list = []
-        for key in key_order:
-            event_shape = slices[key].event_shape
-            n_tokens = 1
-            for dim in event_shape:
-                n_tokens *= dim
-            key_labels = jnp.full(n_tokens, label_map[key], dtype=jnp.int32)
-            labels_list.append(key_labels)
-
-        labels_1d = jnp.concatenate(labels_list)
+        # Generate labels using Labeller
+        labels_1d = labeller.label(slices)
 
         # Broadcast to sample shape if needed
         if sample_ndims > 0:
@@ -176,8 +170,6 @@ class Tokens:
             padding_mask=None,
             functional_inputs=func_inputs_flat,
             slices=slices,
-            label_map=label_map,
-            key_order=key_order,
             independence=independence
         )
 
@@ -345,12 +337,6 @@ class Tokens:
             )
             current_offset += n_tokens
 
-        # Create new label_map and key_order for selected keys
-        new_label_map = {
-            key: i for i, key in enumerate(ordered_selected)
-        }
-        new_key_order = ordered_selected
-
         # Return new Tokens with sliced data and re-indexed metadata
         return Tokens(
             data=sliced_data,
@@ -359,8 +345,6 @@ class Tokens:
             padding_mask=sliced_padding_mask,
             functional_inputs=sliced_functional_inputs,
             slices=reindexed_slices,
-            label_map=new_label_map,
-            key_order=new_key_order,
             independence=self.independence
         )
 
@@ -439,8 +423,6 @@ class Tokens:
             padding_mask=self.padding_mask,
             functional_inputs=self.functional_inputs,
             slices=self.slices,
-            label_map=self.label_map,
-            key_order=self.key_order,
             independence=self.independence
         )
 
@@ -464,8 +446,6 @@ class Tokens:
         aux_data = {
             'self_attention_mask': self.self_attention_mask,
             'slices': self.slices,
-            'label_map': self.label_map,
-            'key_order': self.key_order,
             'independence': self.independence
         }
         return (children, aux_data)

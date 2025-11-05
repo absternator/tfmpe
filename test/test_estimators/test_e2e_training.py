@@ -10,7 +10,7 @@ import optax
 import pytest
 from flax import nnx
 
-from tfmpe.estimators.tfmpe import TFMPE
+from tfmpe.estimators.tfmpe import TFMPE, NormalDistribution
 from tfmpe.estimators.training import (
     fit_fast, fit_memory_efficient
 )
@@ -146,17 +146,11 @@ class TestE2ETrainingFast:
             rngs=rngs,
         )
 
-        base_dist = lambda rng, shape: (
-            jax.random.normal(rng, shape)
-        )
-        base_log_prob = lambda x: jnp.sum(
-            jax.scipy.stats.norm.logpdf(x)
-        )
+        base_dist = NormalDistribution()
 
         return TFMPE(
             vf_network=transformer,
-            base_dist_fn=base_dist,
-            base_log_prob_fn=base_log_prob,
+            base_dist=base_dist,
             ode_kwargs={'rtol': 1e-3, 'atol': 1e-3},
         )
 
@@ -195,14 +189,30 @@ class TestE2ETrainingFast:
             rng=rng,
         )
 
-        # Check losses shape
-        assert losses.shape == (5, 2), (
-            f"Expected losses shape (5, 2), got {losses.shape}"
+        # Check losses shape (tuple of train and val losses)
+        assert isinstance(losses, tuple), (
+            f"Expected losses to be tuple, "
+            f"got {type(losses)}"
+        )
+        assert len(losses) == 2, (
+            f"Expected 2 loss arrays, got {len(losses)}"
+        )
+        train_losses, val_losses = losses
+        assert train_losses.shape == (5,), (
+            f"Expected train_losses shape (5,), "
+            f"got {train_losses.shape}"
+        )
+        assert val_losses.shape == (5,), (
+            f"Expected val_losses shape (5,), "
+            f"got {val_losses.shape}"
         )
 
         # Check losses are finite
-        assert jnp.all(jnp.isfinite(losses)), (
-            "Losses contain NaN or Inf"
+        assert jnp.all(jnp.isfinite(train_losses)), (
+            "Train losses contain NaN or Inf"
+        )
+        assert jnp.all(jnp.isfinite(val_losses)), (
+            "Val losses contain NaN or Inf"
         )
 
         # Check TFMPE instance returned
@@ -242,7 +252,7 @@ class TestE2ETrainingFast:
             rng=rng,
         )
 
-        train_losses = losses[:, 0]
+        train_losses, val_losses = losses
 
         # Compute trend: average last 5 vs first 5
         early_loss = jnp.mean(train_losses[:5])
@@ -276,7 +286,7 @@ class TestE2ETrainingFast:
         optimizer = optax.adam(learning_rate=1e-3)
         rng = jax.random.PRNGKey(42)
 
-        jitted_fit = jax.jit(fit_fast)
+        jitted_fit = nnx.jit(fit_fast)
 
         trained_tfmpe, losses = jitted_fit(
             tfmpe=tfmpe_instance,
@@ -289,7 +299,9 @@ class TestE2ETrainingFast:
             rng=rng,
         )
 
-        assert losses.shape == (2, 2)
+        train_losses, val_losses = losses
+        assert train_losses.shape == (2,)
+        assert val_losses.shape == (2,)
 
 
 class TestE2ETrainingMemoryEfficient:
@@ -372,17 +384,11 @@ class TestE2ETrainingMemoryEfficient:
             rngs=rngs,
         )
 
-        base_dist = lambda rng, shape: (
-            jax.random.normal(rng, shape)
-        )
-        base_log_prob = lambda x: jnp.sum(
-            jax.scipy.stats.norm.logpdf(x)
-        )
+        base_dist = NormalDistribution()
 
         return TFMPE(
             vf_network=transformer,
-            base_dist_fn=base_dist,
-            base_log_prob_fn=base_log_prob,
+            base_dist=base_dist,
             ode_kwargs={'rtol': 1e-3, 'atol': 1e-3},
         )
 

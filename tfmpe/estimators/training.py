@@ -109,10 +109,10 @@ def fit_fast(
 
     Returns
     -------
-    Tuple[TFMPE, Array]
-        Trained TFMPE instance and losses shape (n_iter, 2)
-        where losses[:, 0] is training loss and losses[:, 1]
-        is validation loss
+    Tuple[TFMPE, Tuple[Array, Array]]
+        Trained TFMPE instance and tuple of:
+        - training losses shape (n_iter,)
+        - validation losses shape (n_iter,)
     """
     # Initialize NNX optimizer
     opt = nnx.Optimizer(tfmpe, optimizer, wrt=nnx.Param)

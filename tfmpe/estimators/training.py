@@ -222,7 +222,7 @@ def fit_fast(
 
         def val_loss_fn(tfmpe_model):
             state_axes = nnx.StateAxes(
-                {(nnx.RngKey, 'dropout'): 0, ...: None},
+                {'dropout': 0, ...: None},
             )
 
             @nnx.split_rngs(

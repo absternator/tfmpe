@@ -146,11 +146,6 @@ class TestE2ETrainingFast:
             rngs=rngs,
         )
 
-        def vf(context: Tokens, params: Tokens,
-               t: float) -> Array:
-            # Transformer expects context and params tokens
-            return transformer(context, params, t)
-
         base_dist = lambda rng, shape: (
             jax.random.normal(rng, shape)
         )
@@ -159,7 +154,7 @@ class TestE2ETrainingFast:
         )
 
         return TFMPE(
-            vf_network=vf,
+            vf_network=transformer,
             base_dist_fn=base_dist,
             base_log_prob_fn=base_log_prob,
             ode_kwargs={'rtol': 1e-3, 'atol': 1e-3},
@@ -377,10 +372,6 @@ class TestE2ETrainingMemoryEfficient:
             rngs=rngs,
         )
 
-        def vf(context: Tokens, params: Tokens,
-               t: float) -> Array:
-            return transformer(context, params, t)
-
         base_dist = lambda rng, shape: (
             jax.random.normal(rng, shape)
         )
@@ -389,7 +380,7 @@ class TestE2ETrainingMemoryEfficient:
         )
 
         return TFMPE(
-            vf_network=vf,
+            vf_network=transformer,
             base_dist_fn=base_dist,
             base_log_prob_fn=base_log_prob,
             ode_kwargs={'rtol': 1e-3, 'atol': 1e-3},

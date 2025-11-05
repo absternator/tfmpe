@@ -20,8 +20,10 @@ class TFMPE(nnx.Module):
 
     Attributes
     ----------
-    vf_network : Callable or nnx.Module
-        Vector field network f(context, params, t) -> Array
+    vf_network : nnx.Module
+        Vector field network f(context, params, t) -> Array.
+        Must be an nnx.Module so its state (including RNG
+        streams) is properly managed during transformations.
     base_dist_fn : Callable
         Function to sample from base distribution:
         base_dist_fn(rng, shape) -> Array
@@ -31,9 +33,11 @@ class TFMPE(nnx.Module):
         ODE solver options (rtol, atol)
     """
 
+    vf_network: nnx.Module
+
     def __init__(
         self,
-        vf_network: Callable,
+        vf_network: nnx.Module,
         base_dist_fn: Callable,
         base_log_prob_fn: Callable,
         solver=None,
@@ -43,8 +47,10 @@ class TFMPE(nnx.Module):
 
         Parameters
         ----------
-        vf_network : Callable
-            Vector field network f(context, params, t) -> Array
+        vf_network : nnx.Module
+            Vector field network f(context, params, t) -> Array.
+            Must be an nnx.Module so its state is captured and
+            RNG streams are properly managed during training.
         base_dist_fn : Callable
             Function to sample from base distribution.
             Signature: (rng, shape) -> Array

@@ -138,15 +138,30 @@ def fit_fast(
 
         # Compute loss and gradients via nnx.vmap
         def loss_fn(tfmpe_model):
-            def single_loss(
-                param_i, context_i, time_i, rng_i
+            state_axes = nnx.StateAxes(
+                {'dropout': 0, ...: None},
+            )
+
+            @nnx.split_rngs(
+                splits=batch_size, only='dropout'
+            )
+            @nnx.vmap(
+                in_axes=(
+                    state_axes, 0, 0, 0, 0
+                ),
+                out_axes=0,
+            )
+            def compute_single_loss(
+                tfmpe_model, param_i, context_i, time_i, rng_i
             ):
                 return cfm_loss(
-                    tfmpe_model, param_i, context_i, time_i, rng_i
+                    tfmpe_model, param_i, context_i,
+                    time_i, rng_i
                 )
 
-            losses = nnx.vmap(single_loss)(
-                batch_params, batch_context, batch_times, sample_rngs
+            losses = compute_single_loss(
+                tfmpe_model, batch_params, batch_context,
+                batch_times, sample_rngs
             )
             return jnp.mean(losses)
 
@@ -206,15 +221,30 @@ def fit_fast(
         val_rngs = jax.random.split(key_rng, val_size)
 
         def val_loss_fn(tfmpe_model):
-            def single_val_loss(
-                param_i, context_i, time_i, rng_i
+            state_axes = nnx.StateAxes(
+                {(nnx.RngKey, 'dropout'): 0, ...: None},
+            )
+
+            @nnx.split_rngs(
+                splits=val_size, only='dropout'
+            )
+            @nnx.vmap(
+                in_axes=(
+                    state_axes, 0, 0, 0, 0
+                ),
+                out_axes=0,
+            )
+            def compute_single_val_loss(
+                tfmpe_model, param_i, context_i, time_i, rng_i
             ):
                 return cfm_loss(
-                    tfmpe_model, param_i, context_i, time_i, rng_i
+                    tfmpe_model, param_i, context_i,
+                    time_i, rng_i
                 )
 
-            val_losses = nnx.vmap(single_val_loss)(
-                val_params, val_context, val_times, val_rngs
+            val_losses = compute_single_val_loss(
+                tfmpe_model, val_params, val_context,
+                val_times, val_rngs
             )
             return jnp.mean(val_losses)
 

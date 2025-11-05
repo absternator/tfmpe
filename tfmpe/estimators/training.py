@@ -79,7 +79,7 @@ def fit_fast(
     train_context: Tokens,
     val_params: Tokens,
     val_context: Tokens,
-    optimizer: optax.GradientTransformation,
+    opt: nnx.Optimizer,
     n_iter: int,
     rng: PRNGKeyArray,
 ) -> Tuple[TFMPE, Array]:
@@ -100,8 +100,8 @@ def fit_fast(
         Validation parameter tokens
     val_context : Tokens
         Validation context tokens
-    optimizer : optax.GradientTransformation
-        Optimizer for gradient updates
+    opt : nnx.Optimizer
+        NNX optimizer instance already initialized with tfmpe
     n_iter : int
         Number of training iterations
     rng : PRNGKeyArray
@@ -114,8 +114,6 @@ def fit_fast(
         - training losses shape (n_iter,)
         - validation losses shape (n_iter,)
     """
-    # Initialize NNX optimizer
-    opt = nnx.Optimizer(tfmpe, optimizer, wrt=nnx.Param)
     n_train = train_params.data.shape[0]
     batch_size = max(1, n_train // 2)
     n_batches = n_train // batch_size

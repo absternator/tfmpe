@@ -176,6 +176,7 @@ class TestE2ETrainingFast:
         train_params, train_context = training_data
         val_params, val_context = validation_data
         optimizer = optax.adam(learning_rate=1e-3)
+        opt = nnx.Optimizer(tfmpe_instance, optimizer, wrt=nnx.Param)
         rng = jax.random.PRNGKey(42)
 
         trained_tfmpe, losses = fit_fast(
@@ -184,7 +185,7 @@ class TestE2ETrainingFast:
             train_context=train_context,
             val_params=val_params,
             val_context=val_context,
-            optimizer=optimizer,
+            opt=opt,
             n_iter=5,
             rng=rng,
         )
@@ -239,6 +240,7 @@ class TestE2ETrainingFast:
         train_params, train_context = training_data
         val_params, val_context = validation_data
         optimizer = optax.adam(learning_rate=1e-2)
+        opt = nnx.Optimizer(tfmpe_instance, optimizer, wrt=nnx.Param)
         rng = jax.random.PRNGKey(42)
 
         trained_tfmpe, losses = fit_fast(
@@ -247,7 +249,7 @@ class TestE2ETrainingFast:
             train_context=train_context,
             val_params=val_params,
             val_context=val_context,
-            optimizer=optimizer,
+            opt=opt,
             n_iter=20,
             rng=rng,
         )
@@ -284,9 +286,10 @@ class TestE2ETrainingFast:
         train_params, train_context = training_data
         val_params, val_context = validation_data
         optimizer = optax.adam(learning_rate=1e-3)
+        opt = nnx.Optimizer(tfmpe_instance, optimizer, wrt=nnx.Param)
         rng = jax.random.PRNGKey(42)
 
-        jitted_fit = nnx.jit(fit_fast)
+        jitted_fit = nnx.jit(fit_fast, static_argnames=('n_iter',))
 
         trained_tfmpe, losses = jitted_fit(
             tfmpe=tfmpe_instance,
@@ -294,7 +297,7 @@ class TestE2ETrainingFast:
             train_context=train_context,
             val_params=val_params,
             val_context=val_context,
-            optimizer=optimizer,
+            opt=opt,
             n_iter=2,
             rng=rng,
         )

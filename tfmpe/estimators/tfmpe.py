@@ -4,13 +4,14 @@ from typing import Callable, Optional
 
 import diffrax
 import jax
+from flax import nnx
 from jaxtyping import Array, PRNGKeyArray
 
 from ..preprocessing.tokens import Tokens
 from .ode import solve_forward_ode, solve_augmented_ode
 
 
-class TFMPE:
+class TFMPE(nnx.Module):
     """Unified estimator for sampling and log probability computation.
 
     Combines ODE solving for forward (sampling) and backward

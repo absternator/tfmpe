@@ -114,15 +114,15 @@ def fit_fast(
         where losses[:, 0] is training loss and losses[:, 1]
         is validation loss
     """
-    # Initialize optimizer state with the TFMPE module
-    opt_state = optimizer.init(nnx.state(tfmpe))
+    # Initialize NNX optimizer
+    opt = nnx.Optimizer(tfmpe, optimizer, wrt=nnx.Param)
     n_train = train_params.data.shape[0]
     batch_size = max(1, n_train // 2)
     n_batches = n_train // batch_size
 
     # Batch body: process single batch
     def batch_body(carry, batch_data):
-        tfmpe_model, opt_state = carry
+        tfmpe_model, opt_model = carry
         (
             batch_params,
             batch_context,
@@ -167,14 +167,14 @@ def fit_fast(
 
         loss, grads = nnx.value_and_grad(loss_fn)(tfmpe_model)
 
-        # Update optimizer
-        updates, opt_state = optimizer.update(grads, opt_state)
+        # Update optimizer (updates model in-place)
+        opt_model.update(grads)
 
-        return (tfmpe_model, opt_state), loss
+        return (tfmpe_model, opt_model), loss
 
     # Epoch body: process all batches in epoch
     def epoch_body(carry, epoch_rng):
-        tfmpe_model, opt_state = carry
+        tfmpe_model, opt_model = carry
 
         # Shuffle training data
         epoch_rng, perm_key = jax.random.split(epoch_rng)
@@ -205,9 +205,9 @@ def fit_fast(
         )
 
         # Scan over batches
-        (tfmpe_model, opt_state), batch_losses = nnx.scan(
+        (tfmpe_model, opt_model), batch_losses = nnx.scan(
             batch_body
-        )((tfmpe_model, opt_state), batch_data)
+        )((tfmpe_model, opt_model), batch_data)
 
         # Average training loss across batches
         train_loss = jnp.mean(batch_losses)
@@ -250,12 +250,12 @@ def fit_fast(
 
         val_loss = val_loss_fn(tfmpe_model)
 
-        return (tfmpe_model, opt_state), (train_loss, val_loss)
+        return (tfmpe_model, opt_model), (train_loss, val_loss)
 
     # Scan over epochs
     epoch_rngs = jax.random.split(rng, n_iter)
     (tfmpe, _), losses = nnx.scan(epoch_body)(
-        (tfmpe, opt_state), epoch_rngs
+        (tfmpe, opt), epoch_rngs
     )
 
     return tfmpe, losses

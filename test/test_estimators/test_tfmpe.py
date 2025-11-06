@@ -5,7 +5,7 @@ import jax.numpy as jnp
 from jax.scipy.stats import norm
 import pytest
 
-from tfmpe.estimators.tfmpe import TFMPE
+from tfmpe.estimators.tfmpe import TFMPE, NormalDistribution
 from .conftest import create_mock_tokens
 
 
@@ -23,32 +23,11 @@ class TestTFMPESampling:
         return vf
 
     @pytest.fixture
-    def simple_base_dist(self):
-        """Standard normal base distribution sampler."""
-        def sample(rng, shape):
-            return jax.random.normal(rng, shape)
-        return sample
-
-    @pytest.fixture
-    def simple_base_log_prob(self):
-        """Standard normal base distribution log prob.
-
-        Uses jax.scipy.stats.norm.logpdf.
-        """
-        def log_prob(x):
-            return jnp.sum(norm.logpdf(x))
-        return log_prob
-
-    @pytest.fixture
-    def tfmpe_identity(
-        self, identity_vf, simple_base_dist,
-        simple_base_log_prob, solver
-    ):
+    def tfmpe_identity(self, identity_vf, solver):
         """TFMPE with identity vector field."""
         return TFMPE(
             vf_network=identity_vf,
-            base_dist_fn=simple_base_dist,
-            base_log_prob_fn=simple_base_log_prob,
+            base_dist=NormalDistribution(),
             solver=solver,
             ode_kwargs={'rtol': 1e-5, 'atol': 1e-5},
         )
@@ -295,32 +274,11 @@ class TestTFMPELogProb:
         return vf
 
     @pytest.fixture
-    def simple_base_log_prob(self):
-        """Standard normal base distribution log prob.
-
-        Uses jax.scipy.stats.norm.logpdf.
-        """
-        def log_prob(x):
-            return jnp.sum(norm.logpdf(x))
-        return log_prob
-
-    @pytest.fixture
-    def simple_base_dist(self):
-        """Standard normal base distribution sampler."""
-        def sample(rng, shape):
-            return jax.random.normal(rng, shape)
-        return sample
-
-    @pytest.fixture
-    def tfmpe_identity(
-        self, identity_vf, simple_base_dist,
-        simple_base_log_prob, solver
-    ):
+    def tfmpe_identity(self, identity_vf, solver):
         """TFMPE with identity vector field."""
         return TFMPE(
             vf_network=identity_vf,
-            base_dist_fn=simple_base_dist,
-            base_log_prob_fn=simple_base_log_prob,
+            base_dist=NormalDistribution(),
             solver=solver,
             ode_kwargs={'rtol': 1e-5, 'atol': 1e-5},
         )
@@ -450,8 +408,7 @@ class TestTFMPEInitialization:
 
         Given:
         - Vector field function
-        - Base distribution sampler
-        - Base log prob function
+        - Base distribution module
         - ODE solver
 
         When:
@@ -462,22 +419,16 @@ class TestTFMPEInitialization:
         - Attributes set correctly
         """
         vf = lambda c, p, t: jnp.zeros_like(p.data)
-        base_dist = lambda rng, shape: jax.random.normal(
-            rng, shape
-        )
-        base_log_prob = lambda x: jnp.sum(norm.logpdf(x))
 
         tfmpe = TFMPE(
             vf_network=vf,
-            base_dist_fn=base_dist,
-            base_log_prob_fn=base_log_prob,
+            base_dist=NormalDistribution(),
             solver=solver,
             ode_kwargs={'rtol': 1e-5, 'atol': 1e-5},
         )
 
         assert tfmpe.vf_network is not None
-        assert tfmpe.base_dist_fn is not None
-        assert tfmpe.base_log_prob_fn is not None
+        assert tfmpe.base_dist is not None
         assert tfmpe.solver is not None
 
     def test_tfmpe_with_custom_ode_kwargs(self, solver):
@@ -493,16 +444,11 @@ class TestTFMPEInitialization:
         - ODE kwargs stored correctly
         """
         vf = lambda c, p, t: jnp.zeros_like(p.data)
-        base_dist = lambda rng, shape: jax.random.normal(
-            rng, shape
-        )
-        base_log_prob = lambda x: jnp.sum(norm.logpdf(x))
 
         custom_kwargs = {'rtol': 1e-3, 'atol': 1e-4}
         tfmpe = TFMPE(
             vf_network=vf,
-            base_dist_fn=base_dist,
-            base_log_prob_fn=base_log_prob,
+            base_dist=NormalDistribution(),
             solver=solver,
             ode_kwargs=custom_kwargs,
         )

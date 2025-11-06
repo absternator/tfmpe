@@ -1,6 +1,6 @@
 """Tokenized Flow Matching Posterior Estimator (TFMPE)."""
 
-from typing import Callable, Optional
+from typing import Optional, Protocol
 
 import diffrax
 import jax
@@ -10,6 +10,76 @@ from jaxtyping import Array, PRNGKeyArray
 
 from ..preprocessing.tokens import Tokens
 from .ode import solve_forward_ode, solve_augmented_ode
+
+
+class TokenisedVectorField(Protocol):
+    """Protocol for vector field networks on tokenised data.
+
+    A vector field network maps (context, params, time) -> velocity.
+    Must be callable (typically an nnx.Module) to work with NNX
+    transformations.
+    """
+
+    def __call__(
+        self, context: Tokens, params: Tokens, time: Array
+    ) -> Array:
+        """Compute velocity for flow matching.
+
+        Parameters
+        ----------
+        context : Tokens
+            Context tokens (observations, etc.)
+        params : Tokens
+            Parameter tokens
+        time : Array
+            Time points, shape (batch,) or scalar
+
+        Returns
+        -------
+        Array
+            Velocity prediction, same shape as params.data
+        """
+        ...
+
+
+class BaseDistribution(Protocol):
+    """Protocol for base distributions in flow matching.
+
+    A base distribution must support sampling and log probability
+    evaluation.
+    """
+
+    def sample(self, rng: PRNGKeyArray, shape: tuple) -> Array:
+        """Sample from the base distribution.
+
+        Parameters
+        ----------
+        rng : PRNGKeyArray
+            Random number generator key
+        shape : tuple
+            Shape of samples to generate
+
+        Returns
+        -------
+        Array
+            Samples with given shape
+        """
+        ...
+
+    def log_prob(self, x: Array) -> Array:
+        """Compute log probability of the base distribution.
+
+        Parameters
+        ----------
+        x : Array
+            Values to evaluate
+
+        Returns
+        -------
+        Array
+            Log probabilities
+        """
+        ...
 
 
 class NormalDistribution(nnx.Module):
@@ -64,7 +134,7 @@ class TFMPE(nnx.Module):
 
     Attributes
     ----------
-    vf_network : nnx.Module
+    vf_network : TokenisedVectorField
         Vector field network f(context, params, t) -> Array.
         Must be an nnx.Module so its state (including RNG
         streams) is properly managed during transformations.
@@ -77,13 +147,13 @@ class TFMPE(nnx.Module):
         ODE solver options (rtol, atol)
     """
 
-    vf_network: nnx.Module
-    base_dist: nnx.Module
+    vf_network: TokenisedVectorField
+    base_dist: BaseDistribution
 
     def __init__(
         self,
-        vf_network: nnx.Module,
-        base_dist: nnx.Module,
+        vf_network: TokenisedVectorField,
+        base_dist: BaseDistribution,
         solver=None,
         ode_kwargs: Optional[dict] = None,
     ) -> None:
@@ -91,11 +161,11 @@ class TFMPE(nnx.Module):
 
         Parameters
         ----------
-        vf_network : nnx.Module
+        vf_network : TokenisedVectorField
             Vector field network f(context, params, t) -> Array.
             Must be an nnx.Module so its state is captured and
             RNG streams are properly managed during training.
-        base_dist : nnx.Module
+        base_dist : BaseDistribution
             Base distribution with sample(rng, shape) and
             log_prob(x) methods. Example: NormalDistribution()
         solver : diffrax solver, optional

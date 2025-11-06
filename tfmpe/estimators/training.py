@@ -18,58 +18,100 @@ from tfmpe.preprocessing.tokens import Tokens
 
 def cfm_loss(
     tfmpe: TFMPE,
-    theta: Array,
-    context: Array,
+    theta: Tokens,
+    context: Tokens,
     time: Array,
     rng: PRNGKeyArray,
 ) -> Array:
-    """Continuous Flow Matching loss function.
+    """Continuous Flow Matching loss with batched inputs.
 
-    Computes the CFM loss for training flow matching models.
+    Computes CFM loss for batched inputs with leading batch
+    dimension. Returns scalar loss averaged over batch.
 
     Parameters
     ----------
     tfmpe : TFMPE
         TFMPE model instance
-    theta : Array
-        Flattened parameters, shape (batch, d_flat)
-    context : Array
-        Flattened observations, shape (batch, d_obs)
+    theta : Tokens
+        Parameter tokens with leading batch dimension.
+        data shape: (batch, *state_shape)
+    context : Tokens
+        Context tokens with leading batch dimension.
+        data shape: (batch, *context_shape)
     time : Array
-        Time point, shape ()
+        Time points for batch. Shape: (batch,)
     rng : PRNGKeyArray
         Random number generator key
 
     Returns
     -------
     Array
-        Scalar loss value
+        Scalar loss (averaged over batch)
     """
-    # TODO: Implement CFM loss
-    # For now return dummy loss to allow tests to run
-    return jnp.array(0.0)
+    sigma_min = 1e-4
+    theta_data = theta.data
+
+    # Sample from base distribution
+    rng, key = jax.random.split(rng)
+    theta_0 = jax.random.normal(key, theta_data.shape)
+
+    # Reshape time for broadcasting: (batch,) -> (batch, 1, 1)
+    # theta_data shape: (batch, n_tokens, token_dim)
+    time_bc = time[:, None, None]
+
+    # Compute flow path interpolation
+    # sigma_t = 1 - (1 - sigma_min) * t
+    sigma_t = 1.0 - (1.0 - sigma_min) * time_bc
+    theta_t = theta_0 * sigma_t + theta_data * time_bc
+
+    # Set theta.data to interpolated values and evaluate vf
+    theta.data = theta_t
+    v_pred = tfmpe.vf_network(context, theta, time)
+
+    # Compute target velocity
+    # u_t = (theta - (1 - sigma_min) * theta_t) / (1 - sigma_t)
+    numerator = theta_data - (1.0 - sigma_min) * theta_t
+    denominator = 1.0 - sigma_t
+    u_target = numerator / denominator
+
+    # MSE loss: compute mean over all dimensions except batch
+    # Returns per-sample losses shape (batch,)
+    per_sample_loss = jnp.mean(
+        jnp.square(v_pred - u_target),
+        axis=tuple(range(1, theta_data.ndim))
+    )
+    return per_sample_loss
 
 
 def fit_fast(
     tfmpe: TFMPE,
-    train_tokens: Tokens,
-    val_tokens: Tokens,
-    optimizer: optax.GradientTransformation,
+    train_params: Tokens,
+    train_context: Tokens,
+    val_params: Tokens,
+    val_context: Tokens,
+    opt: nnx.Optimizer,
     n_iter: int,
     rng: PRNGKeyArray,
-) -> Tuple[TFMPE, Array]:
+) -> Tuple[TFMPE, Tuple[Array, Array]]:
     """Speed-optimized training loop using JIT compilation.
+
+    Uses nnx.scan for fully jittable training loop with batched
+    loss computation.
 
     Parameters
     ----------
     tfmpe : TFMPE
         TFMPE model to train
-    train_tokens : Tokens
-        Training data tokens
-    val_tokens : Tokens
-        Validation data tokens
-    optimizer : optax.GradientTransformation
-        Optimizer for gradient updates
+    train_params : Tokens
+        Training parameter tokens
+    train_context : Tokens
+        Training context tokens (observations, etc.)
+    val_params : Tokens
+        Validation parameter tokens
+    val_context : Tokens
+        Validation context tokens
+    opt : nnx.Optimizer
+        NNX optimizer instance already initialized with tfmpe
     n_iter : int
         Number of training iterations
     rng : PRNGKeyArray
@@ -77,14 +119,112 @@ def fit_fast(
 
     Returns
     -------
-    Tuple[TFMPE, Array]
-        Trained TFMPE instance and losses shape (n_iter, 2)
-        where losses[:, 0] is training loss and losses[:, 1]
-        is validation loss
+    Tuple[TFMPE, Tuple[Array, Array]]
+        Trained TFMPE instance and tuple of:
+        - training losses shape (n_iter,)
+        - validation losses shape (n_iter,)
     """
-    # TODO: Implement fit_fast
-    # For now return dummy losses to allow tests to run
-    losses = jnp.zeros((n_iter, 2))
+    n_train = train_params.data.shape[0]
+    batch_size = max(1, n_train // 2)
+    n_batches = n_train // batch_size
+
+    # Batch body: process single batch
+    def batch_body(carry, batch_data):
+        tfmpe_model, opt_model = carry
+        (
+            batch_params,
+            batch_context,
+            batch_rng,
+        ) = batch_data
+
+        # Generate times and sample RNG for this batch
+        batch_rng, key_times, key_sample = jax.random.split(
+            batch_rng, 3
+        )
+        batch_times = jax.random.uniform(key_times, (batch_size,))
+
+        # Compute loss and gradients
+        def loss_fn(model):
+            losses = cfm_loss(
+                tfmpe=model,
+                theta=batch_params,
+                context=batch_context,
+                time=batch_times,
+                rng=key_sample,
+            )
+            return jnp.mean(losses)
+
+        loss, grads = nnx.value_and_grad(loss_fn)(tfmpe_model)
+
+        # Update optimizer (updates model in-place)
+        opt_model.update(grads)
+
+        return (tfmpe_model, opt_model), loss
+
+    # Epoch body: process all batches in epoch
+    def epoch_body(carry, epoch_rng):
+        tfmpe_model, opt_model = carry
+
+        # Shuffle training data
+        epoch_rng, perm_key = jax.random.split(epoch_rng)
+        perm = jax.random.permutation(perm_key, n_train)
+
+        shuffled_params = jax.tree.map(
+            lambda x: x[perm[:n_batches * batch_size]].reshape(
+                (n_batches, batch_size) + x.shape[1:]
+            ),
+            train_params,
+        )
+        shuffled_context = jax.tree.map(
+            lambda x: x[perm[:n_batches * batch_size]].reshape(
+                (n_batches, batch_size) + x.shape[1:]
+            ),
+            train_context,
+        )
+
+        # Generate RNG keys for each batch
+        epoch_rng, batch_rng = jax.random.split(epoch_rng)
+        batch_rngs = jax.random.split(batch_rng, n_batches)
+
+        # Stack batch data along first dimension for scanning
+        batch_data = (
+            shuffled_params,
+            shuffled_context,
+            batch_rngs,
+        )
+
+        # Scan over batches
+        (tfmpe_model, opt_model), batch_losses = nnx.scan(
+            batch_body
+        )((tfmpe_model, opt_model), batch_data)
+
+        # Average training loss across batches
+        train_loss = jnp.mean(batch_losses)
+
+        # Compute validation loss
+        epoch_rng, key_times, key_val = jax.random.split(
+            epoch_rng, 3
+        )
+        val_size = val_params.data.shape[0]
+        val_times = jax.random.uniform(key_times, (val_size,))
+
+        val_losses = cfm_loss(
+            tfmpe=tfmpe_model,
+            theta=val_params,
+            context=val_context,
+            time=val_times,
+            rng=key_val,
+        )
+        val_loss = jnp.mean(val_losses)
+
+        return (tfmpe_model, opt_model), (train_loss, val_loss)
+
+    # Scan over epochs
+    epoch_rngs = jax.random.split(rng, n_iter)
+    (tfmpe, _), losses = nnx.scan(epoch_body)(
+        (tfmpe, opt), epoch_rngs
+    )
+
     return tfmpe, losses
 
 

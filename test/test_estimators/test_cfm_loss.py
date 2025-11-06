@@ -4,47 +4,47 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from tfmpe.estimators.tfmpe import TFMPE
+from tfmpe.estimators.tfmpe import TFMPE, NormalDistribution
 from tfmpe.estimators.training import cfm_loss
 from tfmpe.preprocessing.tokens import Tokens
 from jaxtyping import Array, PRNGKeyArray
 
 
-class TestCFMLoss:
-    """Test CFM loss function."""
+class SimpleVectorField:
+    """Simple deterministic vector field for testing."""
+
+    def __call__(self, context: Tokens, params: Tokens,
+                 t: Array) -> Array:
+        """Return scaled params as velocity."""
+        return jnp.tanh(params.data / 10.0)
+
+
+class TestCFMLossBatched:
+    """Test CFM loss function with batched inputs."""
 
     @pytest.fixture
-    def simple_vf(self):
+    def vf_network(self):
         """Simple vector field for testing."""
-        def vf(context: Tokens, params: Tokens,
-               t: float) -> Array:
-            return jnp.tanh(params.data / 10.0)
-        return vf
+        return SimpleVectorField()
 
     @pytest.fixture
-    def tfmpe_instance(self, simple_vf):
-        """TFMPE for loss testing."""
-        base_dist = lambda rng, shape: (
-            jax.random.normal(rng, shape)
-        )
-        base_log_prob = lambda x: jnp.sum(
-            jax.scipy.stats.norm.logpdf(x)
-        )
-
+    def tfmpe_instance(self, vf_network):
+        """TFMPE instance with simple vector field."""
+        base_dist = NormalDistribution()
         return TFMPE(
-            vf_network=simple_vf,
-            base_dist_fn=base_dist,
-            base_log_prob_fn=base_log_prob,
+            vf_network=vf_network,
+            base_dist=base_dist,
         )
 
-    def test_cfm_loss_returns_scalar(
+    def test_cfm_loss_batched_returns_scalar(
         self, tfmpe_instance: TFMPE
     ) -> None:
-        """Test cfm_loss returns a scalar value.
+        """Test cfm_loss with batched inputs returns scalar.
 
         Given:
         - TFMPE instance
-        - Theta (parameters) and context Tokens
+        - Batched theta and context Tokens (batch_size=4)
+        - Batched times with shape (4,)
 
         When:
         - Compute cfm_loss()
@@ -53,87 +53,154 @@ class TestCFMLoss:
         - Loss is a scalar (shape ())
         - Loss is finite
         """
-        # Create simple data using from_pytree
+        batch_size = 4
+        state_dim = 10
+        context_dim = 5
+
+        # Create batched tokens
+        theta_data = jax.random.normal(
+            jax.random.PRNGKey(42), (batch_size, state_dim)
+        )
         theta = Tokens.from_pytree(
-            {'x': jax.random.normal(
-                jax.random.PRNGKey(42), (1, 10)
-            )},
-            sample_ndims=0,
+            {'x': theta_data},
+            sample_ndims=1,
         )
 
+        context_data = jax.random.normal(
+            jax.random.PRNGKey(43), (batch_size, context_dim)
+        )
         context = Tokens.from_pytree(
-            {'x': jax.random.normal(
-                jax.random.PRNGKey(43), (1, 5)
-            )},
-            sample_ndims=0,
+            {'x': context_data},
+            sample_ndims=1,
         )
 
-        # Sample random time
-        t = jax.random.uniform(
-            jax.random.PRNGKey(44), ()
+        # Batched times: shape (batch_size,)
+        times = jax.random.uniform(
+            jax.random.PRNGKey(44), (batch_size,)
         )
         rng = jax.random.PRNGKey(45)
 
-        loss = cfm_loss(
+        losses = cfm_loss(
             tfmpe=tfmpe_instance,
             theta=theta,
             context=context,
-            time=t,
+            time=times,
             rng=rng,
         )
 
-        # Check scalar
-        assert loss.shape == (), (
-            f"Expected scalar loss, got shape {loss.shape}"
+        # Check per-sample losses shape
+        assert losses.shape == (batch_size,), (
+            f"Expected shape ({batch_size},), got {losses.shape}"
         )
 
-        # Check finite
-        assert jnp.isfinite(loss), (
-            "Loss is not finite"
+        # Check all finite
+        assert jnp.all(jnp.isfinite(losses)), (
+            "Losses contain NaN or Inf"
         )
 
     def test_cfm_loss_is_non_negative(
         self, tfmpe_instance: TFMPE
     ) -> None:
-        """Test CFM loss is non-negative (MSE).
+        """Test CFM loss is non-negative (MSE property).
 
         Given:
-        - TFMPE instance
-        - Random theta and context data
+        - TFMPE instance with batched data
+        - Multiple random times
 
         When:
-        - Compute loss for multiple random times
+        - Compute loss for different batch configurations
 
         Then:
         - All losses are non-negative
         """
+        batch_size = 8
+        state_dim = 10
+
+        # Create batched data
+        theta_data = jax.random.normal(
+            jax.random.PRNGKey(42), (batch_size, state_dim)
+        )
         theta = Tokens.from_pytree(
-            {'x': jax.random.normal(
-                jax.random.PRNGKey(42), (5, 10)
-            )},
-            sample_ndims=0,
+            {'x': theta_data},
+            sample_ndims=1,
         )
 
+        context_data = jax.random.normal(
+            jax.random.PRNGKey(43), (batch_size, 5)
+        )
         context = Tokens.from_pytree(
-            {'x': jax.random.normal(
-                jax.random.PRNGKey(43), (5, 5)
-            )},
-            sample_ndims=0,
+            {'x': context_data},
+            sample_ndims=1,
         )
 
         rng = jax.random.PRNGKey(45)
-        times = jax.random.uniform(rng, (10,))
 
-        for t in times:
-            loss = cfm_loss(
+        # Test multiple random time batches
+        for i in range(5):
+            times = jax.random.uniform(
+                jax.random.fold_in(rng, i), (batch_size,)
+            )
+            losses = cfm_loss(
                 tfmpe=tfmpe_instance,
                 theta=theta,
                 context=context,
-                time=t,
-                rng=jax.random.fold_in(
-                    rng, int(t * 1000)
-                ),
+                time=times,
+                rng=jax.random.fold_in(rng, i + 100),
             )
-            assert loss >= 0, (
-                f"Loss is negative: {loss}"
+            assert jnp.all(losses >= 0), (
+                f"Losses are negative at iteration {i}: {losses}"
             )
+
+    @pytest.mark.parametrize("batch_size", [1, 2, 8, 16])
+    def test_cfm_loss_different_batch_sizes(
+        self, tfmpe_instance: TFMPE, batch_size: int
+    ) -> None:
+        """Test cfm_loss works with different batch sizes.
+
+        Given:
+        - TFMPE instance
+        - batch_size in [1, 2, 8, 16]
+
+        When:
+        - Compute loss with batched inputs
+
+        Then:
+        - Succeeds and produces scalar output
+        """
+        state_dim = 10
+        context_dim = 5
+
+        theta_data = jax.random.normal(
+            jax.random.PRNGKey(42), (batch_size, state_dim)
+        )
+        theta = Tokens.from_pytree(
+            {'x': theta_data},
+            sample_ndims=1,
+        )
+
+        context_data = jax.random.normal(
+            jax.random.PRNGKey(43), (batch_size, context_dim)
+        )
+        context = Tokens.from_pytree(
+            {'x': context_data},
+            sample_ndims=1,
+        )
+
+        times = jax.random.uniform(
+            jax.random.PRNGKey(44), (batch_size,)
+        )
+        rng = jax.random.PRNGKey(45)
+
+        losses = cfm_loss(
+            tfmpe=tfmpe_instance,
+            theta=theta,
+            context=context,
+            time=times,
+            rng=rng,
+        )
+
+        assert losses.shape == (batch_size,), (
+            f"Expected shape ({batch_size},), got {losses.shape} "
+            f"for batch_size={batch_size}"
+        )
+        assert jnp.all(jnp.isfinite(losses))

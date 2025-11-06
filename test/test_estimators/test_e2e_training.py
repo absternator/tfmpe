@@ -10,7 +10,7 @@ import optax
 import pytest
 from flax import nnx
 
-from tfmpe.estimators.tfmpe import TFMPE
+from tfmpe.estimators.tfmpe import TFMPE, NormalDistribution
 from tfmpe.estimators.training import (
     fit_fast, fit_memory_efficient
 )
@@ -26,7 +26,7 @@ def create_hierarchical_gaussian_data(
     n_obs: int = 20,
     n_samples: int = 1,
     rng: PRNGKeyArray = None,
-) -> Tokens:
+) -> tuple:
     """Generate hierarchical Gaussian linear model data.
 
     Parameters
@@ -42,11 +42,10 @@ def create_hierarchical_gaussian_data(
 
     Returns
     -------
-    Tokens
-        Token containing hierarchical data with shape (n_samples, ...):
-        - sigma: global scale parameter shape (n_samples, 1)
-        - mu: group means shape (n_samples, n_groups)
-        - y: observations shape (n_samples, n_groups * n_obs)
+    tuple[Tokens, Tokens]
+        (params_tokens, context_tokens) where:
+        - params_tokens contains sigma and mu
+        - context_tokens contains y (observations)
 
     Model
     -----
@@ -78,26 +77,34 @@ def create_hierarchical_gaussian_data(
     # Reshape to (n_samples, n_groups * n_obs)
     y = y.reshape(n_samples, n_groups * n_obs)
 
-    # Create Token using from_pytree
-    data_dict = {
-        'sigma': sigma[:, None],  # shape (n_samples, 1)
-        'mu': mu,  # shape (n_samples, n_groups)
-        'y': y,  # shape (n_samples, n_groups * n_obs)
+    # Create params Token with shape (n_samples, n_tokens, 1)
+    params_dict = {
+        'sigma': sigma[:, None, None],  # (n_samples, 1, 1)
+        'mu': mu[..., None],  # (n_samples, n_groups, 1)
     }
-
-    return Tokens.from_pytree(
-        data_dict,
+    params_tokens = Tokens.from_pytree(
+        params_dict,
         sample_ndims=1,
-        batch_ndims={'sigma': 1, 'mu': 1, 'y': 1},
     )
+
+    # Create context Token with shape (n_samples, n_tokens, 1)
+    context_dict = {
+        'y': y[..., None],  # (n_samples, n_groups * n_obs, 1)
+    }
+    context_tokens = Tokens.from_pytree(
+        context_dict,
+        sample_ndims=1,
+    )
+
+    return params_tokens, context_tokens
 
 
 class TestE2ETrainingFast:
     """Test fit_fast() speed-optimized training on E2E problem."""
 
     @pytest.fixture
-    def training_data(self) -> Tokens:
-        """Hierarchical Gaussian training data."""
+    def training_data(self) -> tuple:
+        """Hierarchical Gaussian training data (params, context)."""
         rng = jax.random.PRNGKey(42)
         return create_hierarchical_gaussian_data(
             n_groups=10,
@@ -107,8 +114,8 @@ class TestE2ETrainingFast:
         )
 
     @pytest.fixture
-    def validation_data(self) -> Tokens:
-        """Hierarchical Gaussian validation data."""
+    def validation_data(self) -> tuple:
+        """Hierarchical Gaussian validation data (params, context)."""
         rng = jax.random.PRNGKey(100)
         return create_hierarchical_gaussian_data(
             n_groups=10,
@@ -118,8 +125,9 @@ class TestE2ETrainingFast:
         )
 
     @pytest.fixture
-    def tfmpe_instance(self, training_data: Tokens) -> TFMPE:
+    def tfmpe_instance(self, training_data: tuple) -> TFMPE:
         """TFMPE with Transformer vector field."""
+        train_params, train_context = training_data
         config = TransformerConfig(
             latent_dim=32,
             n_encoder=2,
@@ -128,35 +136,27 @@ class TestE2ETrainingFast:
             n_ff=64,
         )
 
-        rngs = nnx.Rngs(params=jax.random.PRNGKey(0))
+        rngs = nnx.Rngs(
+            params=jax.random.PRNGKey(0),
+            dropout=jax.random.PRNGKey(1),
+        )
         transformer = Transformer(
             config=config,
-            tokens=training_data,
+            tokens=train_params,
             rngs=rngs,
         )
 
-        def vf(context: Tokens, params: Tokens,
-               t: float) -> Array:
-            # Transformer expects context and params tokens
-            return transformer(context, params, t)
-
-        base_dist = lambda rng, shape: (
-            jax.random.normal(rng, shape)
-        )
-        base_log_prob = lambda x: jnp.sum(
-            jax.scipy.stats.norm.logpdf(x)
-        )
+        base_dist = NormalDistribution()
 
         return TFMPE(
-            vf_network=vf,
-            base_dist_fn=base_dist,
-            base_log_prob_fn=base_log_prob,
+            vf_network=transformer,
+            base_dist=base_dist,
             ode_kwargs={'rtol': 1e-3, 'atol': 1e-3},
         )
 
     def test_fit_fast_trains_successfully(
-        self, tfmpe_instance: TFMPE, training_data: Tokens,
-        validation_data: Tokens
+        self, tfmpe_instance: TFMPE, training_data: tuple,
+        validation_data: tuple
     ) -> None:
         """Test fit_fast() trains without errors.
 
@@ -173,34 +173,55 @@ class TestE2ETrainingFast:
         - Returned losses have shape (5, 2)
         - Both train and val losses are finite
         """
+        train_params, train_context = training_data
+        val_params, val_context = validation_data
         optimizer = optax.adam(learning_rate=1e-3)
+        opt = nnx.Optimizer(tfmpe_instance, optimizer, wrt=nnx.Param)
         rng = jax.random.PRNGKey(42)
 
         trained_tfmpe, losses = fit_fast(
             tfmpe=tfmpe_instance,
-            train_tokens=training_data,
-            val_tokens=validation_data,
-            optimizer=optimizer,
+            train_params=train_params,
+            train_context=train_context,
+            val_params=val_params,
+            val_context=val_context,
+            opt=opt,
             n_iter=5,
             rng=rng,
         )
 
-        # Check losses shape
-        assert losses.shape == (5, 2), (
-            f"Expected losses shape (5, 2), got {losses.shape}"
+        # Check losses shape (tuple of train and val losses)
+        assert isinstance(losses, tuple), (
+            f"Expected losses to be tuple, "
+            f"got {type(losses)}"
+        )
+        assert len(losses) == 2, (
+            f"Expected 2 loss arrays, got {len(losses)}"
+        )
+        train_losses, val_losses = losses
+        assert train_losses.shape == (5,), (
+            f"Expected train_losses shape (5,), "
+            f"got {train_losses.shape}"
+        )
+        assert val_losses.shape == (5,), (
+            f"Expected val_losses shape (5,), "
+            f"got {val_losses.shape}"
         )
 
         # Check losses are finite
-        assert jnp.all(jnp.isfinite(losses)), (
-            "Losses contain NaN or Inf"
+        assert jnp.all(jnp.isfinite(train_losses)), (
+            "Train losses contain NaN or Inf"
+        )
+        assert jnp.all(jnp.isfinite(val_losses)), (
+            "Val losses contain NaN or Inf"
         )
 
         # Check TFMPE instance returned
         assert isinstance(trained_tfmpe, TFMPE)
 
     def test_fit_fast_loss_decreases(
-        self, tfmpe_instance: TFMPE, training_data: Tokens,
-        validation_data: Tokens
+        self, tfmpe_instance: TFMPE, training_data: tuple,
+        validation_data: tuple
     ) -> None:
         """Test fit_fast() training loss decreases.
 
@@ -216,19 +237,24 @@ class TestE2ETrainingFast:
         - Training loss generally decreases
         - Loss at iter 19 < loss at iter 0 (allowing variance)
         """
+        train_params, train_context = training_data
+        val_params, val_context = validation_data
         optimizer = optax.adam(learning_rate=1e-2)
+        opt = nnx.Optimizer(tfmpe_instance, optimizer, wrt=nnx.Param)
         rng = jax.random.PRNGKey(42)
 
         trained_tfmpe, losses = fit_fast(
             tfmpe=tfmpe_instance,
-            train_tokens=training_data,
-            val_tokens=validation_data,
-            optimizer=optimizer,
+            train_params=train_params,
+            train_context=train_context,
+            val_params=val_params,
+            val_context=val_context,
+            opt=opt,
             n_iter=20,
             rng=rng,
         )
 
-        train_losses = losses[:, 0]
+        train_losses, val_losses = losses
 
         # Compute trend: average last 5 vs first 5
         early_loss = jnp.mean(train_losses[:5])
@@ -241,8 +267,8 @@ class TestE2ETrainingFast:
         )
 
     def test_fit_fast_is_jittable(
-        self, tfmpe_instance: TFMPE, training_data: Tokens,
-        validation_data: Tokens
+        self, tfmpe_instance: TFMPE, training_data: tuple,
+        validation_data: tuple
     ) -> None:
         """Test fit_fast() can be jitted.
 
@@ -257,21 +283,28 @@ class TestE2ETrainingFast:
         - JIT compilation succeeds
         - Returns correct loss shape
         """
+        train_params, train_context = training_data
+        val_params, val_context = validation_data
         optimizer = optax.adam(learning_rate=1e-3)
+        opt = nnx.Optimizer(tfmpe_instance, optimizer, wrt=nnx.Param)
         rng = jax.random.PRNGKey(42)
 
-        jitted_fit = jax.jit(fit_fast)
+        jitted_fit = nnx.jit(fit_fast, static_argnames=('n_iter',))
 
         trained_tfmpe, losses = jitted_fit(
             tfmpe=tfmpe_instance,
-            train_tokens=training_data,
-            val_tokens=validation_data,
-            optimizer=optimizer,
+            train_params=train_params,
+            train_context=train_context,
+            val_params=val_params,
+            val_context=val_context,
+            opt=opt,
             n_iter=2,
             rng=rng,
         )
 
-        assert losses.shape == (2, 2)
+        train_losses, val_losses = losses
+        assert train_losses.shape == (2,)
+        assert val_losses.shape == (2,)
 
 
 class TestE2ETrainingMemoryEfficient:
@@ -321,8 +354,9 @@ class TestE2ETrainingMemoryEfficient:
         )
 
     @pytest.fixture
-    def validation_data(self) -> Tokens:
-        """Validation data for memory efficient test."""
+    def validation_data(self) -> tuple:
+        """Validation data for memory efficient test
+        (params, context)."""
         rng = jax.random.PRNGKey(100)
         return create_hierarchical_gaussian_data(
             n_groups=10,
@@ -332,8 +366,9 @@ class TestE2ETrainingMemoryEfficient:
         )
 
     @pytest.fixture
-    def tfmpe_instance(self, validation_data: Tokens) -> TFMPE:
+    def tfmpe_instance(self, validation_data: tuple) -> TFMPE:
         """TFMPE with Transformer vector field."""
+        val_params, val_context = validation_data
         config = TransformerConfig(
             latent_dim=32,
             n_encoder=2,
@@ -342,28 +377,21 @@ class TestE2ETrainingMemoryEfficient:
             n_ff=64,
         )
 
-        rngs = nnx.Rngs(params=jax.random.PRNGKey(0))
+        rngs = nnx.Rngs(
+            params=jax.random.PRNGKey(0),
+            dropout=jax.random.PRNGKey(1),
+        )
         transformer = Transformer(
             config=config,
-            tokens=validation_data,
+            tokens=val_params,
             rngs=rngs,
         )
 
-        def vf(context: Tokens, params: Tokens,
-               t: float) -> Array:
-            return transformer(context, params, t)
-
-        base_dist = lambda rng, shape: (
-            jax.random.normal(rng, shape)
-        )
-        base_log_prob = lambda x: jnp.sum(
-            jax.scipy.stats.norm.logpdf(x)
-        )
+        base_dist = NormalDistribution()
 
         return TFMPE(
-            vf_network=vf,
-            base_dist_fn=base_dist,
-            base_log_prob_fn=base_log_prob,
+            vf_network=transformer,
+            base_dist=base_dist,
             ode_kwargs={'rtol': 1e-3, 'atol': 1e-3},
         )
 

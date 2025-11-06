@@ -1,16 +1,131 @@
 """Tokenized Flow Matching Posterior Estimator (TFMPE)."""
 
-from typing import Callable, Optional
+from typing import Optional, Protocol
 
 import diffrax
 import jax
+import jax.numpy as jnp
+from flax import nnx
 from jaxtyping import Array, PRNGKeyArray
 
 from ..preprocessing.tokens import Tokens
 from .ode import solve_forward_ode, solve_augmented_ode
 
 
-class TFMPE:
+class TokenisedVectorField(Protocol):
+    """Protocol for vector field networks on tokenised data.
+
+    A vector field network maps (context, params, time) -> velocity.
+    Must be callable (typically an nnx.Module) to work with NNX
+    transformations.
+    """
+
+    def __call__(
+        self, context: Tokens, params: Tokens, time: Array
+    ) -> Array:
+        """Compute velocity for flow matching.
+
+        Parameters
+        ----------
+        context : Tokens
+            Context tokens (observations, etc.)
+        params : Tokens
+            Parameter tokens
+        time : Array
+            Time points, shape (batch,) or scalar
+
+        Returns
+        -------
+        Array
+            Velocity prediction, same shape as params.data
+        """
+        ...
+
+
+class BaseDistribution(Protocol):
+    """Protocol for base distributions in flow matching.
+
+    A base distribution must support sampling and log probability
+    evaluation.
+    """
+
+    def sample(self, rng: PRNGKeyArray, shape: tuple) -> Array:
+        """Sample from the base distribution.
+
+        Parameters
+        ----------
+        rng : PRNGKeyArray
+            Random number generator key
+        shape : tuple
+            Shape of samples to generate
+
+        Returns
+        -------
+        Array
+            Samples with given shape
+        """
+        ...
+
+    def log_prob(self, x: Array) -> Array:
+        """Compute log probability of the base distribution.
+
+        Parameters
+        ----------
+        x : Array
+            Values to evaluate
+
+        Returns
+        -------
+        Array
+            Log probabilities
+        """
+        ...
+
+
+class NormalDistribution(nnx.Module):
+    """Standard normal distribution base distribution.
+
+    Provides sample() and log_prob() methods for base distribution
+    in flow matching. Implemented as nnx.Module for JAX compilation
+    compatibility.
+    """
+
+    def sample(
+        self, rng: PRNGKeyArray, shape: tuple
+    ) -> Array:
+        """Sample from standard normal distribution.
+
+        Parameters
+        ----------
+        rng : PRNGKeyArray
+            Random number generator key
+        shape : tuple
+            Shape of samples to generate
+
+        Returns
+        -------
+        Array
+            Samples from N(0, I) with given shape
+        """
+        return jax.random.normal(rng, shape)
+
+    def log_prob(self, x: Array) -> Array:
+        """Compute log probability of standard normal.
+
+        Parameters
+        ----------
+        x : Array
+            Values to evaluate
+
+        Returns
+        -------
+        Array
+            Sum of log probabilities over all dimensions
+        """
+        return jnp.sum(jax.scipy.stats.norm.logpdf(x))
+
+
+class TFMPE(nnx.Module):
     """Unified estimator for sampling and log probability computation.
 
     Combines ODE solving for forward (sampling) and backward
@@ -19,22 +134,26 @@ class TFMPE:
 
     Attributes
     ----------
-    vf_network : Callable or nnx.Module
-        Vector field network f(context, params, t) -> Array
-    base_dist_fn : Callable
-        Function to sample from base distribution:
-        base_dist_fn(rng, shape) -> Array
+    vf_network : TokenisedVectorField
+        Vector field network f(context, params, t) -> Array.
+        Must be an nnx.Module so its state (including RNG
+        streams) is properly managed during transformations.
+    base_dist : nnx.Module
+        Base distribution with sample(rng, shape) and
+        log_prob(x) methods
     solver : diffrax solver instance
         ODE solver (default: Heun())
     ode_kwargs : dict
         ODE solver options (rtol, atol)
     """
 
+    vf_network: TokenisedVectorField
+    base_dist: BaseDistribution
+
     def __init__(
         self,
-        vf_network: Callable,
-        base_dist_fn: Callable,
-        base_log_prob_fn: Callable,
+        vf_network: TokenisedVectorField,
+        base_dist: BaseDistribution,
         solver=None,
         ode_kwargs: Optional[dict] = None,
     ) -> None:
@@ -42,14 +161,13 @@ class TFMPE:
 
         Parameters
         ----------
-        vf_network : Callable
-            Vector field network f(context, params, t) -> Array
-        base_dist_fn : Callable
-            Function to sample from base distribution.
-            Signature: (rng, shape) -> Array
-        base_log_prob_fn : Callable
-            Function to compute log probability of base
-            distribution. Signature: (x) -> scalar
+        vf_network : TokenisedVectorField
+            Vector field network f(context, params, t) -> Array.
+            Must be an nnx.Module so its state is captured and
+            RNG streams are properly managed during training.
+        base_dist : BaseDistribution
+            Base distribution with sample(rng, shape) and
+            log_prob(x) methods. Example: NormalDistribution()
         solver : diffrax solver, optional
             ODE solver instance. Default: Heun()
         ode_kwargs : dict, optional
@@ -58,8 +176,7 @@ class TFMPE:
             - 'atol': absolute tolerance (default: 1e-5)
         """
         self.vf_network = vf_network
-        self.base_dist_fn = base_dist_fn
-        self.base_log_prob_fn = base_log_prob_fn
+        self.base_dist = base_dist
         self.solver = solver if solver is not None else (
             diffrax.Heun()
         )
@@ -111,7 +228,7 @@ class TFMPE:
             Posterior samples with same structure metadata as params
         """
         # Sample from base distribution into params.data
-        params.data = self.base_dist_fn(rng, params.data.shape)
+        params.data = self.base_dist.sample(rng, params.data.shape)
 
         # Solve forward ODE using ODE helper
         params = solve_forward_ode(
@@ -151,7 +268,7 @@ class TFMPE:
             Log probability scalar
         """
         # Compute log probability of base distribution
-        log_prob_base = self.base_log_prob_fn(theta.data)
+        log_prob_base = self.base_dist.log_prob(theta.data)
 
         # Solve augmented ODE to get trace-based log determinant
         rng = jax.random.PRNGKey(0)

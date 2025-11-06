@@ -188,10 +188,10 @@ All tasks follow structure.md conventions:
   - _Leverage: _cfm_loss from sfmpe_legacy/sfmpe/sfmpe.py_
   - _Requirements: 6.5_
 
-- [ ] 11. Implement fit_fast() speed-optimized training loop
+- [x] 11. Implement fit_fast() speed-optimized training loop
   - Files: `tfmpe/estimators/training.py`
   - Implement `fit_fast()` function
-    - Signature: tfmpe (TFMPE), train_tokens (Token), val_tokens (Token), optimizer (optax.GradientTransformation), n_iter (int), rng (PRNGKeyArray) → Tuple[TFMPE, Array]
+    - Signature: tfmpe (TFMPE), train_tokens (Token), val_tokens (Token), opt (nnx.Optimizer), n_iter (int), rng (PRNGKeyArray) → Tuple[TFMPE, Array]
     - Implementation:
       1. Extract flattened arrays from Tokens
       2. Reshape to (n_batches, batch_size, d_flat)
@@ -205,6 +205,8 @@ All tasks follow structure.md conventions:
     - No Python control flow in scanned loop
     - All randomness via PRNG keys (key_split per iteration)
     - Pre-compute batch indices
+    - Pass nnx.Optimizer as argument to avoid unhashable optax callables in JIT
+    - Mark n_iter as static_argnames when JITing
   - Purpose: Fast training via JIT compilation
   - _Leverage: fit_model_no_branch from sfmpe_legacy/sfmpe/train.py_
   - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6_

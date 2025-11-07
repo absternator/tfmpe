@@ -146,7 +146,7 @@ class TestE2ETrainingFast:
             rngs=rngs,
         )
 
-        base_dist = NormalDistribution()
+        base_dist = NormalDistribution(rngs=rngs)
 
         return TFMPE(
             vf_network=transformer,
@@ -387,7 +387,7 @@ class TestE2ETrainingMemoryEfficient:
             rngs=rngs,
         )
 
-        base_dist = NormalDistribution()
+        base_dist = NormalDistribution(rngs=rngs)
 
         return TFMPE(
             vf_network=transformer,

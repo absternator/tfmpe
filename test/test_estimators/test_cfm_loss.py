@@ -3,6 +3,7 @@
 import jax
 import jax.numpy as jnp
 import pytest
+from flax import nnx
 
 from tfmpe.estimators.tfmpe import TFMPE, NormalDistribution
 from tfmpe.estimators.training import cfm_loss
@@ -30,7 +31,8 @@ class TestCFMLossBatched:
     @pytest.fixture
     def tfmpe_instance(self, vf_network):
         """TFMPE instance with simple vector field."""
-        base_dist = NormalDistribution()
+        rngs = nnx.Rngs(params=jax.random.PRNGKey(0))
+        base_dist = NormalDistribution(rngs=rngs)
         return TFMPE(
             vf_network=vf_network,
             base_dist=base_dist,
@@ -85,7 +87,6 @@ class TestCFMLossBatched:
             theta=theta,
             context=context,
             time=times,
-            rng=rng,
         )
 
         # Check per-sample losses shape
@@ -145,7 +146,6 @@ class TestCFMLossBatched:
                 theta=theta,
                 context=context,
                 time=times,
-                rng=jax.random.fold_in(rng, i + 100),
             )
             assert jnp.all(losses >= 0), (
                 f"Losses are negative at iteration {i}: {losses}"
@@ -196,7 +196,6 @@ class TestCFMLossBatched:
             theta=theta,
             context=context,
             time=times,
-            rng=rng,
         )
 
         assert losses.shape == (batch_size,), (

@@ -21,7 +21,6 @@ def cfm_loss(
     theta: Tokens,
     context: Tokens,
     time: Array,
-    rng: PRNGKeyArray,
 ) -> Array:
     """Continuous Flow Matching loss with batched inputs.
 
@@ -40,8 +39,6 @@ def cfm_loss(
         data shape: (batch, *context_shape)
     time : Array
         Time points for batch. Shape: (batch,)
-    rng : PRNGKeyArray
-        Random number generator key
 
     Returns
     -------
@@ -52,8 +49,7 @@ def cfm_loss(
     theta_data = theta.data
 
     # Sample from base distribution
-    rng, key = jax.random.split(rng)
-    theta_0 = jax.random.normal(key, theta_data.shape)
+    theta_0 = tfmpe.base_dist.sample(theta_data.shape)
 
     # Reshape time for broadcasting: (batch,) -> (batch, 1, 1)
     # theta_data shape: (batch, n_tokens, token_dim)
@@ -137,10 +133,8 @@ def fit_fast(
             batch_rng,
         ) = batch_data
 
-        # Generate times and sample RNG for this batch
-        batch_rng, key_times, key_sample = jax.random.split(
-            batch_rng, 3
-        )
+        # Generate times for this batch
+        batch_rng, key_times = jax.random.split(batch_rng)
         batch_times = jax.random.uniform(key_times, (batch_size,))
 
         # Compute loss and gradients
@@ -150,7 +144,6 @@ def fit_fast(
                 theta=batch_params,
                 context=batch_context,
                 time=batch_times,
-                rng=key_sample,
             )
             return jnp.mean(losses)
 
@@ -202,9 +195,7 @@ def fit_fast(
         train_loss = jnp.mean(batch_losses)
 
         # Compute validation loss
-        epoch_rng, key_times, key_val = jax.random.split(
-            epoch_rng, 3
-        )
+        epoch_rng, key_times = jax.random.split(epoch_rng)
         val_size = val_params.data.shape[0]
         val_times = jax.random.uniform(key_times, (val_size,))
 
@@ -213,7 +204,6 @@ def fit_fast(
             theta=val_params,
             context=val_context,
             time=val_times,
-            rng=key_val,
         )
         val_loss = jnp.mean(val_losses)
 

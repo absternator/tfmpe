@@ -46,16 +46,14 @@ class BaseDistribution(Protocol):
     """Protocol for base distributions in flow matching.
 
     A base distribution must support sampling and log probability
-    evaluation.
+    evaluation. Sampling is stateful and managed by nnx.Rngs.
     """
 
-    def sample(self, rng: PRNGKeyArray, shape: tuple) -> Array:
+    def sample(self, shape: tuple) -> Array:
         """Sample from the base distribution.
 
         Parameters
         ----------
-        rng : PRNGKeyArray
-            Random number generator key
         shape : tuple
             Shape of samples to generate
 
@@ -88,17 +86,29 @@ class NormalDistribution(nnx.Module):
     Provides sample() and log_prob() methods for base distribution
     in flow matching. Implemented as nnx.Module for JAX compilation
     compatibility.
+
+    Attributes
+    ----------
+    rngs : nnx.Rngs
+        RNG streams for stochastic sampling
     """
 
-    def sample(
-        self, rng: PRNGKeyArray, shape: tuple
-    ) -> Array:
+    def __init__(self, rngs: nnx.Rngs) -> None:
+        """Initialize NormalDistribution with RNG streams.
+
+        Parameters
+        ----------
+        rngs : nnx.Rngs
+            RNG streams for sampling. Will use default stream
+            accessed via rngs() or rngs.params()
+        """
+        self.rngs = rngs
+
+    def sample(self, shape: tuple) -> Array:
         """Sample from standard normal distribution.
 
         Parameters
         ----------
-        rng : PRNGKeyArray
-            Random number generator key
         shape : tuple
             Shape of samples to generate
 
@@ -107,6 +117,7 @@ class NormalDistribution(nnx.Module):
         Array
             Samples from N(0, I) with given shape
         """
+        rng = self.rngs.params()
         return jax.random.normal(rng, shape)
 
     def log_prob(self, x: Array) -> Array:
@@ -139,7 +150,7 @@ class TFMPE(nnx.Module):
         Must be an nnx.Module so its state (including RNG
         streams) is properly managed during transformations.
     base_dist : nnx.Module
-        Base distribution with sample(rng, shape) and
+        Base distribution with sample(shape) and
         log_prob(x) methods
     solver : diffrax solver instance
         ODE solver (default: Heun())
@@ -166,8 +177,8 @@ class TFMPE(nnx.Module):
             Must be an nnx.Module so its state is captured and
             RNG streams are properly managed during training.
         base_dist : BaseDistribution
-            Base distribution with sample(rng, shape) and
-            log_prob(x) methods. Example: NormalDistribution()
+            Base distribution with sample(shape) and
+            log_prob(x) methods. Example: NormalDistribution(rngs)
         solver : diffrax solver, optional
             ODE solver instance. Default: Heun()
         ode_kwargs : dict, optional
@@ -203,7 +214,6 @@ class TFMPE(nnx.Module):
         self,
         context: Tokens,
         params: Tokens,
-        rng: PRNGKeyArray,
     ) -> Tokens:
         """Generate posterior samples via forward ODE solving.
 
@@ -219,8 +229,6 @@ class TFMPE(nnx.Module):
             (labels, masks, slices, functional_inputs, independence).
             The data field will be filled with base distribution
             samples.
-        rng : PRNGKeyArray
-            PRNG key for base distribution sampling
 
         Returns
         -------
@@ -228,7 +236,7 @@ class TFMPE(nnx.Module):
             Posterior samples with same structure metadata as params
         """
         # Sample from base distribution into params.data
-        params.data = self.base_dist.sample(rng, params.data.shape)
+        params.data = self.base_dist.sample(params.data.shape)
 
         # Solve forward ODE using ODE helper
         params = solve_forward_ode(

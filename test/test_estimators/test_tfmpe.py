@@ -4,6 +4,7 @@ import jax
 import jax.numpy as jnp
 from jax.scipy.stats import norm
 import pytest
+from flax import nnx
 
 from tfmpe.estimators.tfmpe import TFMPE, NormalDistribution
 from .conftest import create_mock_tokens
@@ -25,9 +26,10 @@ class TestTFMPESampling:
     @pytest.fixture
     def tfmpe_identity(self, identity_vf, solver):
         """TFMPE with identity vector field."""
+        rngs = nnx.Rngs(params=jax.random.PRNGKey(0))
         return TFMPE(
             vf_network=identity_vf,
-            base_dist=NormalDistribution(),
+            base_dist=NormalDistribution(rngs=rngs),
             solver=solver,
             ode_kwargs={'rtol': 1e-5, 'atol': 1e-5},
         )
@@ -57,7 +59,6 @@ class TestTFMPESampling:
         samples = tfmpe_identity.sample_posterior(
             context=context,
             params=params,
-            rng=rng,
         )
 
         # Check output is Tokens
@@ -94,7 +95,6 @@ class TestTFMPESampling:
         samples = tfmpe_identity.sample_posterior(
             context=context,
             params=params,
-            rng=rng,
         )
 
         # Check labels preserved
@@ -121,30 +121,29 @@ class TestTFMPESampling:
 
         Given:
         - TFMPE with f(x,c,t)=0
-        - PRNG key
         - Params Token template
 
         When:
-        - Call sample_posterior() twice with same key
+        - Call sample_posterior() twice with reseeded RNG
 
         Then:
-        - Samples are deterministic (same key gives same result)
+        - Samples are deterministic (same RNG seed gives same
+          result)
         """
-        rng = jax.random.PRNGKey(42)
         context = create_mock_tokens(jnp.zeros((1, 1)))
         params = create_mock_tokens(jnp.zeros((1, 1)))
 
-        # Sample twice with same key
+        # Sample twice with same RNG seed
+        nnx.reseed(tfmpe_identity, params=42)
         samples1 = tfmpe_identity.sample_posterior(
             context=context,
             params=params,
-            rng=rng,
         )
         params2 = create_mock_tokens(jnp.zeros((1, 1)))
+        nnx.reseed(tfmpe_identity, params=42)
         samples2 = tfmpe_identity.sample_posterior(
             context=context,
             params=params2,
-            rng=rng,
         )
 
         # Should be identical (deterministic)
@@ -153,49 +152,48 @@ class TestTFMPESampling:
     def test_determinism_across_calls(
         self, tfmpe_identity
     ):
-        """Test that same PRNG key gives deterministic results.
+        """Test that same RNG seed gives deterministic results.
 
         Given:
         - TFMPE instance
-        - Same PRNG key used twice
+        - Same RNG seed for resetting
         - Params Token templates
 
         When:
-        - Call sample_posterior() with same key
+        - Call sample_posterior() with same RNG seed
 
         Then:
         - Samples are identical
         """
-        rng = jax.random.PRNGKey(42)
         context = create_mock_tokens(jnp.zeros((1, 1)))
         params = create_mock_tokens(jnp.zeros((1, 1)))
 
+        nnx.reseed(tfmpe_identity, params=42)
         samples1 = tfmpe_identity.sample_posterior(
             context=context,
             params=params,
-            rng=rng,
         )
         params2 = create_mock_tokens(jnp.zeros((1, 1)))
+        nnx.reseed(tfmpe_identity, params=42)
         samples2 = tfmpe_identity.sample_posterior(
             context=context,
             params=params2,
-            rng=rng,
         )
 
         assert jnp.allclose(samples1.data, samples2.data)
 
-    def test_different_prng_keys_give_different_samples(
+    def test_different_rng_seeds_give_different_samples(
         self, tfmpe_identity
     ):
-        """Test that different PRNG keys give different samples.
+        """Test that different RNG seeds give different samples.
 
         Given:
         - TFMPE instance
-        - Different PRNG keys
+        - Different RNG seeds for resetting
         - Params Token templates
 
         When:
-        - Call sample_posterior() with different keys
+        - Call sample_posterior() with different seeds
 
         Then:
         - Samples differ
@@ -204,15 +202,15 @@ class TestTFMPESampling:
         params1 = create_mock_tokens(jnp.zeros((1, 1)))
         params2 = create_mock_tokens(jnp.zeros((1, 1)))
 
+        nnx.reseed(tfmpe_identity, params=42)
         samples1 = tfmpe_identity.sample_posterior(
             context=context,
             params=params1,
-            rng=jax.random.PRNGKey(42),
         )
+        nnx.reseed(tfmpe_identity, params=43)
         samples2 = tfmpe_identity.sample_posterior(
             context=context,
             params=params2,
-            rng=jax.random.PRNGKey(43),
         )
 
         # Should not be identical
@@ -256,7 +254,6 @@ class TestTFMPESampling:
         samples = tfmpe_identity.sample_posterior(
             context=context,
             params=params,
-            rng=rng,
         )
 
         assert samples.data.shape == (n_tokens, batch_size)
@@ -276,9 +273,10 @@ class TestTFMPELogProb:
     @pytest.fixture
     def tfmpe_identity(self, identity_vf, solver):
         """TFMPE with identity vector field."""
+        rngs = nnx.Rngs(params=jax.random.PRNGKey(0))
         return TFMPE(
             vf_network=identity_vf,
-            base_dist=NormalDistribution(),
+            base_dist=NormalDistribution(rngs=rngs),
             solver=solver,
             ode_kwargs={'rtol': 1e-5, 'atol': 1e-5},
         )
@@ -332,15 +330,14 @@ class TestTFMPELogProb:
         - Log prob is finite
         - Log prob is reasonable value
         """
-        rng = jax.random.PRNGKey(42)
         context = create_mock_tokens(jnp.zeros((1, 1)))
         params = create_mock_tokens(jnp.zeros((1, 1)))
 
-        # Generate sample
+        # Generate sample with fixed seed
+        nnx.reseed(tfmpe_identity, params=42)
         sample = tfmpe_identity.sample_posterior(
             context=context,
             params=params,
-            rng=rng,
         )
 
         # Compute log prob
@@ -420,9 +417,10 @@ class TestTFMPEInitialization:
         """
         vf = lambda c, p, t: jnp.zeros_like(p.data)
 
+        rngs = nnx.Rngs(params=jax.random.PRNGKey(0))
         tfmpe = TFMPE(
             vf_network=vf,
-            base_dist=NormalDistribution(),
+            base_dist=NormalDistribution(rngs=rngs),
             solver=solver,
             ode_kwargs={'rtol': 1e-5, 'atol': 1e-5},
         )
@@ -445,10 +443,11 @@ class TestTFMPEInitialization:
         """
         vf = lambda c, p, t: jnp.zeros_like(p.data)
 
+        rngs = nnx.Rngs(params=jax.random.PRNGKey(0))
         custom_kwargs = {'rtol': 1e-3, 'atol': 1e-4}
         tfmpe = TFMPE(
             vf_network=vf,
-            base_dist=NormalDistribution(),
+            base_dist=NormalDistribution(rngs=rngs),
             solver=solver,
             ode_kwargs=custom_kwargs,
         )

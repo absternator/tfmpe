@@ -376,6 +376,40 @@ class TestE2ETrainingBottomUp:
         return _simulator_fn
 
     @pytest.fixture
+    def local_fn(self):
+        """Create local prior function for bottom-up algorithm.
+
+        Generates local parameters given global parameters and
+        number of local groups.
+        """
+        def _local_fn(
+            rng: PRNGKeyArray,
+            global_samples: dict,
+            n: int,
+        ) -> dict:
+            """Sample local parameters.
+
+            Parameters
+            ----------
+            rng : PRNGKeyArray
+                Random number generator key
+            global_samples : dict
+                Global parameter samples (e.g., {'sigma': ...})
+            n : int
+                Number of local groups to generate
+
+            Returns
+            -------
+            dict
+                Local parameters dict with mu shape (n_samples, n, 1)
+            """
+            n_samples = global_samples['sigma'].shape[0]
+            mu = jax.random.normal(rng, (n_samples, n, 1))
+            return {'mu': mu}
+
+        return _local_fn
+
+    @pytest.fixture
     def tfmpe_instance(self, prior_fn) -> TFMPE:
         """TFMPE with Transformer vector field."""
         # Generate training data using prior_fn/simulator_fn
@@ -415,16 +449,18 @@ class TestE2ETrainingBottomUp:
         )
 
     def test_fit_bottom_up_trains_successfully(
-        self, tfmpe_instance: TFMPE, prior_fn, simulator_fn
+        self, tfmpe_instance: TFMPE, prior_fn, simulator_fn,
+        local_fn
     ) -> None:
         """Test fit_bottom_up() trains without errors.
 
         Given:
         - TFMPE instance
-        - prior_fn and simulator_fn fixtures
+        - prior_fn, simulator_fn, and local_fn fixtures
 
         When:
-        - Call fit_bottom_up() with n_rounds=2, n_samples=10
+        - Call fit_bottom_up() with n_rounds=2, n_samples=10,
+          n_groups=10
 
         Then:
         - Training completes without errors
@@ -454,8 +490,12 @@ class TestE2ETrainingBottomUp:
             y_obs=y_obs,
             simulator_fn=simulator_fn,
             prior_fn=prior_fn,
-            n_rounds=2,
+            local_fn=local_fn,
+            global_names=['sigma'],
+            n_groups=10,
+            n_rounds=1,
             n_samples_per_round=10,
+            n_val_samples=5,
             opt=opt,
             n_iter_per_round=5,
             rng=rng,
@@ -467,22 +507,36 @@ class TestE2ETrainingBottomUp:
             f"Expected TFMPE instance, got {type(trained_tfmpe)}"
         )
 
-        # Check losses is list of tuples
+        # Check losses is list of 4-tuples
         assert isinstance(all_losses, list), (
             f"Expected losses to be list, got {type(all_losses)}"
         )
-        assert len(all_losses) == 2, (
-            f"Expected 2 loss tuples (one per round), "
+        assert len(all_losses) == 1, (
+            f"Expected 1 loss tuple (Round 0 only), "
             f"got {len(all_losses)}"
         )
 
-        # Check each round's losses are finite
-        for round_idx, (train_loss, val_loss) in enumerate(all_losses):
-            assert jnp.all(jnp.isfinite(train_loss)), (
-                f"Round {round_idx}: Train losses contain NaN or Inf"
+        # Check each round's losses (4-tuple) are finite
+        for round_idx, loss_tuple in enumerate(all_losses):
+            assert len(loss_tuple) == 4, (
+                f"Round {round_idx}: Expected 4-tuple, "
+                f"got {len(loss_tuple)}"
             )
-            assert jnp.all(jnp.isfinite(val_loss)), (
-                f"Round {round_idx}: Val losses contain NaN or Inf"
+            train_loss_local, val_loss_local, (
+                train_loss_global
+            ), val_loss_global = loss_tuple
+
+            assert jnp.all(jnp.isfinite(train_loss_local)), (
+                f"Round {round_idx}: Local train losses contain NaN/Inf"
+            )
+            assert jnp.all(jnp.isfinite(val_loss_local)), (
+                f"Round {round_idx}: Local val losses contain NaN/Inf"
+            )
+            assert jnp.all(jnp.isfinite(train_loss_global)), (
+                f"Round {round_idx}: Global train losses contain NaN/Inf"
+            )
+            assert jnp.all(jnp.isfinite(val_loss_global)), (
+                f"Round {round_idx}: Global val losses contain NaN/Inf"
             )
 
 class TestE2ETrainingMemoryEfficient:

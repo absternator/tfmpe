@@ -3,7 +3,7 @@
 Provides speed-optimized and memory-efficient training implementations.
 """
 
-from typing import Tuple
+from typing import Callable, Dict, List, Tuple
 
 import jax
 import jax.numpy as jnp
@@ -14,7 +14,8 @@ from jaxtyping import Array, PRNGKeyArray
 from tfmpe.estimators.tfmpe import TFMPE
 from tfmpe.preprocessing.generator import TokenGenerator
 from tfmpe.preprocessing.tokens import Tokens
-from tfmpe.preprocessing.utils import Independence
+from tfmpe.preprocessing.utils import Independence, Labeller
+from tfmpe.preprocessing.combine import combine_tokens
 
 
 def cfm_loss(
@@ -265,48 +266,249 @@ def fit_memory_efficient(
 
 def fit_bottom_up(
     tfmpe: TFMPE,
-    y_obs: dict,
-    simulator_fn,
-    prior_fn,
+    y_obs: Dict[str, Array],
+    simulator_fn: Callable,
+    prior_fn: Callable,
+    local_fn: Callable,
+    global_names: List[str],
+    n_groups: int,
     n_rounds: int,
     n_samples_per_round: int,
+    n_val_samples: int,
     opt: nnx.Optimizer,
     n_iter_per_round: int,
     rng: PRNGKeyArray,
     independence: Independence,
-) -> Tuple[TFMPE, list]:
-    """Multi-round bottom-up training (stub).
+) -> Tuple[TFMPE, List[Tuple[Array, Array, Array, Array]]]:
+    """Multi-round bottom-up training algorithm.
+
+    Each round alternates between local likelihood training
+    (n=1 local groups) and global posterior training
+    (n=n_groups local groups).
+
+    Currently only supports n_rounds=1. Each round makes two
+    fit_fast() calls:
+    1. Train p(y|theta) with n=1 local parameters
+    2. Train p(theta,z|y) with n=n_groups local parameters
+
+    This is a non-jittable wrapper using fit_fast() internally
+    for each training step.
 
     Parameters
     ----------
     tfmpe : TFMPE
         TFMPE model to train
-    y_obs : dict
-        Observed data
+    y_obs : Dict[str, Array]
+        Observed data with keys matching simulator output
     simulator_fn : Callable
-        Function to simulate observations
+        Function: (rng, params_dict, n) -> observations_dict
     prior_fn : Callable
-        Function to sample from prior
+        Function: (rng, n, n_samples) -> parameters_dict
+    local_fn : Callable
+        Function: (rng, global_samples, n) -> local_params_dict
+    global_names : List[str]
+        Names of global parameters (non-local)
+    n_groups : int
+        Number of local groups in full hierarchical model
     n_rounds : int
-        Number of training rounds
+        Number of training rounds (currently only 1 supported)
     n_samples_per_round : int
-        Number of samples per round
+        Number of parameter samples per round
+    n_val_samples : int
+        Number of validation samples
     opt : nnx.Optimizer
-        NNX optimizer instance
+        NNX optimizer instance (pre-initialized with tfmpe)
     n_iter_per_round : int
-        Iterations per round
+        Training iterations per round
     rng : PRNGKeyArray
-        Random number generator key
+        PRNG key for sampling
+    independence : Independence
+        Independence structure for token creation
 
     Returns
     -------
-    Tuple[TFMPE, list]
-        Trained TFMPE and losses per round
+    Tuple[TFMPE, List[Tuple[Array, Array, Array, Array]]]
+        Trained TFMPE and list of 4-tuples (train_loss_local,
+        val_loss_local, train_loss_global, val_loss_global),
+        one per round, where each loss array has shape
+        (n_iter_per_round,)
+
+    Raises
+    ------
+    ValueError
+        If n_rounds < 1
+    NotImplementedError
+        If n_rounds > 1
+
+    Notes
+    -----
+    - Not jittable: uses Python loop over rounds
+    - Currently only n_rounds=1 is implemented
+    - Each round makes TWO fit_fast() calls
+    - Parameter progression: n=1 local → n=n_groups local
+    - Return value: 4-tuple of losses per round (local & global)
     """
-    # Stub: to be implemented
-    all_losses = [
-        (jnp.zeros(n_iter_per_round),
-         jnp.zeros(n_iter_per_round))
-        for _ in range(n_rounds)
-    ]
+    # Validate inputs
+    if n_rounds < 1:
+        raise ValueError("n_rounds must be >= 1")
+    if n_rounds > 1:
+        raise NotImplementedError("Only n_rounds=1 supported")
+
+    all_losses = []
+
+    # Learn local likelihood
+
+    rng, key_prior = jax.random.split(rng)
+    rng, key_sim = jax.random.split(rng)
+
+    # Sample theta_local from prior with n=1
+    theta = prior_fn(
+        key_prior,
+        n=1,
+        n_samples=n_samples_per_round,
+    )
+
+    # Simulate observations
+    y = simulator_fn(key_sim, theta, n=1)
+
+    # Create training tokens
+    train_params_tokens = Tokens.from_pytree(
+        y,
+        sample_ndims=1,
+        independence=independence,
+    )
+    train_context_tokens = Tokens.from_pytree(
+        theta,
+        sample_ndims=1,
+        independence=independence,
+    )
+
+    # Create validation tokens
+    rng, key_val_prior = jax.random.split(rng)
+    rng, key_val_sim = jax.random.split(rng)
+    val_theta = prior_fn(
+        key_val_prior,
+        n=1,
+        n_samples=n_val_samples,
+    )
+    val_y = simulator_fn(key_val_sim, val_theta, n=1)
+    val_params_tokens = Tokens.from_pytree(
+        val_y,
+        sample_ndims=1,
+        independence=independence,
+    )
+    val_context_tokens = Tokens.from_pytree(
+        val_theta,
+        sample_ndims=1,
+        independence=independence,
+    )
+
+    # First fit_fast: p(y|theta) with n=1
+    rng, key_fit = jax.random.split(rng)
+    tfmpe, first_losses = fit_fast(
+        tfmpe=tfmpe,
+        train_params=train_params_tokens,
+        train_context=train_context_tokens,
+        val_params=val_params_tokens,
+        val_context=val_context_tokens,
+        opt=opt,
+        n_iter=n_iter_per_round,
+        rng=key_fit,
+    )
+    train_loss_local, val_loss_local = first_losses
+
+    # Extract globals and expand to n=n_groups
+    theta_global = {k: v for k, v in theta.items() if k in global_names}
+    rng, key_local = jax.random.split(rng)
+    theta_local = local_fn(
+        key_local,
+        theta_global,
+        n_groups,
+    )
+    theta_n = {**theta_global, **theta_local}
+    context_tokens = Tokens.from_pytree(
+        theta_n,
+        sample_ndims=1,
+        independence=independence,
+    )
+
+    # Create param template for sampling with n=n_groups structure
+    y_template = jax.tree.map(
+        lambda leaf: jnp.broadcast_to(
+            leaf,
+            (leaf.shape[0], n_groups) + leaf.shape[2:]
+        ),
+        y
+    )
+    y_template_tokens = Tokens.from_pytree(
+        y_template,
+        sample_ndims=1,
+        independence=independence,
+    )
+
+    # Sample z via tfmpe.sample_posterior
+    y_n = tfmpe.sample_posterior(
+        context=context_tokens,
+        params=y_template_tokens,
+    )
+
+    # Train global posterior
+    # Create validation tokens for second fit
+    rng, key_val_prior = jax.random.split(rng)
+    rng, key_val_sim = jax.random.split(rng)
+    val_theta = prior_fn(
+        key_val_prior,
+        n=n_groups,
+        n_samples=n_val_samples,
+    )
+    val_y = simulator_fn(
+        key_val_sim,
+        val_theta,
+        n=n_groups
+    )
+
+    val_params_tokens = Tokens.from_pytree(
+        val_theta,
+        sample_ndims=1,
+        independence=independence,
+    )
+    val_context_tokens = Tokens.from_pytree(
+        val_y,
+        sample_ndims=1,
+        independence=independence,
+    )
+
+    # Create training tokens for second fit
+    train_params_tokens = combine_tokens(
+        train_params_tokens,
+        context_tokens
+    )
+
+    train_context_tokens = combine_tokens(
+        train_context_tokens,
+        y_n
+    )
+
+    # Second fit_fast
+    rng, key_fit = jax.random.split(rng)
+    tfmpe, second_losses = fit_fast(
+        tfmpe=tfmpe,
+        train_params=train_params_tokens,
+        train_context=train_context_tokens,
+        val_params=val_params_tokens,
+        val_context=val_context_tokens,
+        opt=opt,
+        n_iter=n_iter_per_round,
+        rng=key_fit,
+    )
+    train_loss_global, val_loss_global = second_losses
+
+    # Append 4-tuple of losses
+    all_losses.append((
+        train_loss_local,
+        val_loss_local,
+        train_loss_global,
+        val_loss_global,
+    ))
+
     return tfmpe, all_losses

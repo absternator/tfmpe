@@ -12,33 +12,33 @@ from flax import nnx
 
 from tfmpe.estimators.tfmpe import TFMPE, NormalDistribution
 from tfmpe.estimators.training import (
-    fit_fast, fit_memory_efficient
+    fit_fast, fit_memory_efficient, fit_bottom_up
 )
 from tfmpe.preprocessing.tokens import Tokens
 from tfmpe.preprocessing.generator import TokenGenerator
 from tfmpe.preprocessing.utils import Independence
 from tfmpe.nn.transformer import Transformer, TransformerConfig
-from jaxtyping import Array, PRNGKeyArray
+from jaxtyping import PRNGKeyArray
 
 
 def create_hierarchical_gaussian_data(
+    rng: PRNGKeyArray,
     n_groups: int = 10,
     n_obs: int = 20,
     n_samples: int = 1,
-    rng: PRNGKeyArray = None,
 ) -> tuple:
     """Generate hierarchical Gaussian linear model data.
 
     Parameters
     ----------
+    rng : PRNGKeyArray
+        Random number generator key
     n_groups : int
         Number of groups (local parameters)
     n_obs : int
         Number of observations per group
     n_samples : int
         Number of samples to generate (batched)
-    rng : PRNGKeyArray, optional
-        Random number generator key
 
     Returns
     -------
@@ -53,8 +53,6 @@ def create_hierarchical_gaussian_data(
     mu_i ~ Normal(0, 1) for i in 1..n_groups
     y_ij ~ Normal(mu_i, sigma) for j in 1..n_obs
     """
-    if rng is None:
-        rng = jax.random.PRNGKey(0)
 
     # Generate sigma (n_samples,)
     rng, key = jax.random.split(rng)
@@ -107,10 +105,10 @@ class TestE2ETrainingFast:
         """Hierarchical Gaussian training data (params, context)."""
         rng = jax.random.PRNGKey(42)
         return create_hierarchical_gaussian_data(
+            rng=rng,
             n_groups=10,
             n_obs=20,
             n_samples=10,
-            rng=rng,
         )
 
     @pytest.fixture
@@ -118,10 +116,10 @@ class TestE2ETrainingFast:
         """Hierarchical Gaussian validation data (params, context)."""
         rng = jax.random.PRNGKey(100)
         return create_hierarchical_gaussian_data(
+            rng=rng,
             n_groups=10,
             n_obs=20,
             n_samples=3,
-            rng=rng,
         )
 
     @pytest.fixture
@@ -307,6 +305,186 @@ class TestE2ETrainingFast:
         assert val_losses.shape == (2,)
 
 
+class TestE2ETrainingBottomUp:
+    """Test fit_bottom_up() multi-round bottom-up training."""
+
+    # Model hyperparameters
+    n_obs: int = 20
+
+    @pytest.fixture
+    def prior_fn(self):
+        """Create prior function that accepts n_groups parameter.
+
+        Returns a function that samples parameters from prior:
+        sigma ~ HalfNormal(1)
+        mu_i ~ Normal(0, 1) for i in 1..n_groups
+
+        Parameterized by n to enable sample efficiency in bottom-up
+        algorithm (n=1 for local likelihood, n=n_groups for global).
+        """
+        def _prior_fn(
+            rng: PRNGKeyArray, n: int, n_samples: int = 10
+        ) -> dict:
+            k1, k2 = jax.random.split(rng)
+
+            # sigma: shape (n_samples, 1, 1)
+            sigma = (
+                jnp.abs(jax.random.normal(k1, (n_samples,))) + 0.1
+            )
+            sigma = sigma[:, None, None]
+
+            # mu: shape (n_samples, n, 1)
+            mu = jax.random.normal(k2, (n_samples, n))
+            mu = mu[..., None]
+
+            return {'sigma': sigma, 'mu': mu}
+
+        return _prior_fn
+
+    @pytest.fixture
+    def simulator_fn(self):
+        """Create simulator function that accepts n_groups parameter.
+
+        Returns a function that generates observations given parameters:
+        y ~ Normal(mu, sigma)
+
+        Parameterized by n to enable sample efficiency in bottom-up
+        algorithm (n=1 for local likelihood, n=n_groups for global).
+        """
+        def _simulator_fn(
+            rng: PRNGKeyArray,
+            params_dict: dict,
+            n: int,
+        ) -> dict:
+            sigma = params_dict['sigma']
+            mu = params_dict['mu']
+            n_samples = sigma.shape[0]
+
+            # Generate noise
+            rng, key = jax.random.split(rng)
+            noise = jax.random.normal(
+                key, (n_samples, n, self.n_obs)
+            )
+
+            # Simulate observations: y = mu + sigma * noise
+            # Handle shapes: sigma (n_samples, 1, 1),
+            # mu (n_samples, n, 1)
+            y = noise * sigma + mu
+
+            return {'y': y}
+
+        return _simulator_fn
+
+    @pytest.fixture
+    def tfmpe_instance(self, prior_fn) -> TFMPE:
+        """TFMPE with Transformer vector field."""
+        # Generate training data using prior_fn/simulator_fn
+        rng = jax.random.PRNGKey(42)
+        rng, key = jax.random.split(rng)
+        train_params = prior_fn(key, n=10, n_samples=10)
+
+        # Convert to Tokens
+        train_params_tokens = Tokens.from_pytree(
+            train_params, sample_ndims=1
+        )
+
+        config = TransformerConfig(
+            latent_dim=32,
+            n_encoder=2,
+            n_decoder=2,
+            n_heads=2,
+            n_ff=64,
+        )
+
+        rngs = nnx.Rngs(
+            params=jax.random.PRNGKey(0),
+            dropout=jax.random.PRNGKey(1),
+        )
+        transformer = Transformer(
+            config=config,
+            tokens=train_params_tokens,
+            rngs=rngs,
+        )
+
+        base_dist = NormalDistribution(rngs=rngs)
+
+        return TFMPE(
+            vf_network=transformer,
+            base_dist=base_dist,
+            ode_kwargs={'rtol': 1e-3, 'atol': 1e-3},
+        )
+
+    def test_fit_bottom_up_trains_successfully(
+        self, tfmpe_instance: TFMPE, prior_fn, simulator_fn
+    ) -> None:
+        """Test fit_bottom_up() trains without errors.
+
+        Given:
+        - TFMPE instance
+        - prior_fn and simulator_fn fixtures
+
+        When:
+        - Call fit_bottom_up() with n_rounds=2, n_samples=10
+
+        Then:
+        - Training completes without errors
+        - Returns trained TFMPE instance
+        - Returns list of 2 loss tuples (one per round)
+        - All losses are finite
+        """
+        # Generate y_obs using simulator_fn with full n_groups
+        rng = jax.random.PRNGKey(42)
+        rng, key = jax.random.split(rng)
+        params = prior_fn(key, n=10, n_samples=1)
+        rng, key = jax.random.split(rng)
+        y_obs = simulator_fn(key, params, n=10)
+
+        optimizer = optax.adam(learning_rate=1e-3)
+        opt = nnx.Optimizer(tfmpe_instance, optimizer, wrt=nnx.Param)
+        rng = jax.random.PRNGKey(42)
+
+        # Define independence: mu and y have cross-local independence
+        # (mu[i] attends only to y[i])
+        independence = Independence(
+            cross_local=[('mu', 'y', (0, 0))]
+        )
+
+        trained_tfmpe, all_losses = fit_bottom_up(
+            tfmpe=tfmpe_instance,
+            y_obs=y_obs,
+            simulator_fn=simulator_fn,
+            prior_fn=prior_fn,
+            n_rounds=2,
+            n_samples_per_round=10,
+            opt=opt,
+            n_iter_per_round=5,
+            rng=rng,
+            independence=independence,
+        )
+
+        # Check TFMPE instance returned
+        assert isinstance(trained_tfmpe, TFMPE), (
+            f"Expected TFMPE instance, got {type(trained_tfmpe)}"
+        )
+
+        # Check losses is list of tuples
+        assert isinstance(all_losses, list), (
+            f"Expected losses to be list, got {type(all_losses)}"
+        )
+        assert len(all_losses) == 2, (
+            f"Expected 2 loss tuples (one per round), "
+            f"got {len(all_losses)}"
+        )
+
+        # Check each round's losses are finite
+        for round_idx, (train_loss, val_loss) in enumerate(all_losses):
+            assert jnp.all(jnp.isfinite(train_loss)), (
+                f"Round {round_idx}: Train losses contain NaN or Inf"
+            )
+            assert jnp.all(jnp.isfinite(val_loss)), (
+                f"Round {round_idx}: Val losses contain NaN or Inf"
+            )
+
 class TestE2ETrainingMemoryEfficient:
     """Test fit_memory_efficient() memory-efficient training."""
 
@@ -347,7 +525,7 @@ class TestE2ETrainingMemoryEfficient:
             prior_fn=prior_fn,
             simulator_fn=simulator_fn,
             functional_input_fn=None,
-            independence={},
+            independence=Independence(),
             n_samples=10,
             batch_size=2,
             seed=42,
@@ -359,10 +537,10 @@ class TestE2ETrainingMemoryEfficient:
         (params, context)."""
         rng = jax.random.PRNGKey(100)
         return create_hierarchical_gaussian_data(
+            rng=rng,
             n_groups=10,
             n_obs=20,
             n_samples=3,
-            rng=rng,
         )
 
     @pytest.fixture

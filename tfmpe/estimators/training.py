@@ -14,6 +14,7 @@ from jaxtyping import Array, PRNGKeyArray
 from tfmpe.estimators.tfmpe import TFMPE
 from tfmpe.preprocessing.generator import TokenGenerator
 from tfmpe.preprocessing.tokens import Tokens
+from tfmpe.preprocessing.utils import Independence
 
 
 def cfm_loss(
@@ -260,3 +261,52 @@ def fit_memory_efficient(
     # For now return dummy losses to allow tests to run
     losses = jnp.zeros((n_iter, 2))
     return tfmpe, losses
+
+
+def fit_bottom_up(
+    tfmpe: TFMPE,
+    y_obs: dict,
+    simulator_fn,
+    prior_fn,
+    n_rounds: int,
+    n_samples_per_round: int,
+    opt: nnx.Optimizer,
+    n_iter_per_round: int,
+    rng: PRNGKeyArray,
+    independence: Independence,
+) -> Tuple[TFMPE, list]:
+    """Multi-round bottom-up training (stub).
+
+    Parameters
+    ----------
+    tfmpe : TFMPE
+        TFMPE model to train
+    y_obs : dict
+        Observed data
+    simulator_fn : Callable
+        Function to simulate observations
+    prior_fn : Callable
+        Function to sample from prior
+    n_rounds : int
+        Number of training rounds
+    n_samples_per_round : int
+        Number of samples per round
+    opt : nnx.Optimizer
+        NNX optimizer instance
+    n_iter_per_round : int
+        Iterations per round
+    rng : PRNGKeyArray
+        Random number generator key
+
+    Returns
+    -------
+    Tuple[TFMPE, list]
+        Trained TFMPE and losses per round
+    """
+    # Stub: to be implemented
+    all_losses = [
+        (jnp.zeros(n_iter_per_round),
+         jnp.zeros(n_iter_per_round))
+        for _ in range(n_rounds)
+    ]
+    return tfmpe, all_losses

@@ -370,6 +370,8 @@ class TestE2ETrainingBottomUp:
             # Handle shapes: sigma (n_samples, 1, 1),
             # mu (n_samples, n, 1)
             y = noise * sigma + mu
+            # Add batch dimension: (n_samples, n, n_obs, 1)
+            y = y[..., None]
 
             return {'y': y}
 

@@ -238,9 +238,17 @@ class TFMPE(nnx.Module):
         # Sample from base distribution into params.data
         params.data = self.base_dist.sample(params.data.shape)
 
+        graphdef, state = nnx.split(self.vf_network)
+
+        def stateless_vf_fn(
+            context: Tokens, params: Tokens, time: Array
+        ) -> Array:
+            model = nnx.merge(graphdef, state)
+            return model(context, params, time)
+
         # Solve forward ODE using ODE helper
         params = solve_forward_ode(
-            vf_fn=self.vf_network,
+            vf_fn=stateless_vf_fn,
             context=context,
             params=params,
             solver=self.solver,

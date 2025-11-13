@@ -404,6 +404,7 @@ def fit_bottom_up(
     )
 
     # First fit_fast: p(y|theta) with n=1
+    tfmpe.train()
     rng, key_fit = jax.random.split(rng)
     tfmpe, first_losses = fit_fast(
         tfmpe=tfmpe,
@@ -446,7 +447,8 @@ def fit_bottom_up(
         independence=independence,
     )
 
-    # Sample z via tfmpe.sample_posterior
+    # Sample y via tfmpe.sample_posterior (eval mode for inference)
+    tfmpe.eval()
     y_n = tfmpe.sample_posterior(
         context=context_tokens,
         params=y_template_tokens,
@@ -489,7 +491,8 @@ def fit_bottom_up(
         y_n
     )
 
-    # Second fit_fast
+    # Second fit_fast (back to training mode)
+    tfmpe.train()
     rng, key_fit = jax.random.split(rng)
     tfmpe, second_losses = fit_fast(
         tfmpe=tfmpe,

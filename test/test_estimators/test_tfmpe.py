@@ -2,13 +2,13 @@
 
 import jax
 import jax.numpy as jnp
-from jax.scipy.stats import norm
 import pytest
 from flax import nnx
 
 from tfmpe.estimators.tfmpe import TFMPE, NormalDistribution
+from tfmpe.preprocessing.tokens import Tokens
+from tfmpe.nn.transformer import Transformer, TransformerConfig
 from .conftest import create_mock_tokens
-
 
 class TestTFMPESampling:
     """Test TFMPE sampling functionality."""
@@ -453,3 +453,61 @@ class TestTFMPEInitialization:
         )
 
         assert tfmpe.ode_kwargs == custom_kwargs
+
+
+class TestSamplingWithTransformer:
+    """Test sample_posterior with Transformer vector field."""
+
+    def test_sample_posterior_with_transformer_vf(
+        self, solver
+    ):
+        """Test sample_posterior works with Transformer vf_network.
+
+        Given:
+        - TFMPE with Transformer vector field
+        - Parameter and context tokens
+
+        When:
+        - Call sample_posterior
+
+        Then:
+        - Sampling succeeds without tracer leaks
+        - Output shape matches input template
+        """
+        # Create minimal tokens
+        params_dict = {'x': jnp.ones((1, 1, 1)) * 0.5}
+        params_tokens = Tokens.from_pytree(params_dict, sample_ndims=1)
+
+        context_dict = {'y': jnp.ones((1, 1, 1))}
+        context_tokens = Tokens.from_pytree(context_dict, sample_ndims=1)
+
+        # Create TFMPE with Transformer
+        config = TransformerConfig(
+            latent_dim=16,
+            n_encoder=1,
+            n_decoder=1,
+            n_heads=1,
+            n_ff=32,
+        )
+        rngs = nnx.Rngs(
+            params=jax.random.PRNGKey(0),
+            dropout=jax.random.PRNGKey(1),
+        )
+        transformer = Transformer(
+            config=config, tokens=params_tokens, rngs=rngs
+        )
+        base_dist = NormalDistribution(rngs=rngs)
+        tfmpe = TFMPE(
+            vf_network=transformer, base_dist=base_dist, solver=solver
+        )
+
+        # Set to eval mode
+        tfmpe.eval()
+
+        # Create template and sample
+        template = Tokens.from_pytree(params_dict, sample_ndims=1)
+        samples = tfmpe.sample_posterior(
+            context=context_tokens, params=template
+        )
+
+        assert samples.data.shape == template.data.shape

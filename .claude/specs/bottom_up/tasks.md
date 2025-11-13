@@ -37,75 +37,85 @@ Each task is scoped to 1-3 related files, completable in 15-30 minutes, with a s
 
 ### Task 2: Implement Core `fit_bottom_up()` Function Skeleton
 
-- [ ] 2. Add `fit_bottom_up()` function stub to tfmpe/estimators/training.py
+- [ ] 2. Implement `fit_bottom_up()` with corrected signature
   - File: `tfmpe/estimators/training.py`
-  - Add import statements at top: `from typing import Dict, List, Callable`, `Labeller` from preprocessing, `TFMPE` if not already imported
-  - Add function signature matching design doc (full type annotations)
-  - Add docstring (numpy style) with Parameters, Returns, Examples sections
-  - Implement function body as stub: `pass` or minimal logic
-  - Add type annotation imports needed: `Callable`, `Tuple`, `List`
-  - Purpose: Establish function interface and type contract for E2E test to call
-  - _Requirements: 4.1_
-  - _Leverage: fit_fast() signature and docstring pattern in same file_
+  - **Final Signature**:
+    ```python
+    def fit_bottom_up(
+        tfmpe: TFMPE,
+        y_obs: Dict[str, Array],
+        simulator_fn: Callable[[PRNGKeyArray, Dict, int], Dict],
+        prior_fn: Callable[[PRNGKeyArray, int, int], Dict],
+        local_fn: Callable[[PRNGKeyArray, Dict, int], Dict],
+        global_names: List[str],
+        n_groups: int,
+        n_rounds: int,
+        n_samples_per_round: int,
+        n_val_samples: int,
+        opt: nnx.Optimizer,
+        n_iter_per_round: int,
+        rng: PRNGKeyArray,
+        independence: Independence,
+    ) -> Tuple[TFMPE, List[Tuple[Array, Array, Array, Array]]]:
+    ```
+  - Key aspects:
+    - `global_names`: List of parameter names that are global (non-local)
+    - `n_val_samples`: Configurable validation sample count
+    - Return type: List of 4-tuples (train_loss_local, val_loss_local, train_loss_global, val_loss_global)
+    - Raises NotImplementedError if n_rounds > 1
+  - Imports: combine_tokens from tfmpe.preprocessing.combine
+  - Purpose: Establish correct function interface matching legacy algorithm
 
-### Task 3: Implement Round 0 (Prior Sampling + Local Likelihood Training)
+### Task 3: Implement Round 0 (Two-fit with n=1 local, then n=n_groups)
 
-- [ ] 3. Implement Round 0 initialization in `fit_bottom_up()` function
+- [ ] 3. Implement Round 0 in `fit_bottom_up()` function
   - File: `tfmpe/estimators/training.py`
-  - Replace stub with implementation:
-    - Split PRNG key for round 0: `rng_round0, rng_fit = jax.random.split(rng)`
-    - Sample parameters from prior: `theta_samples = prior_fn(rng_round0)` (returns Dict[str, Array])
-    - Simulate observations: `y_simulated = {**y_obs}` (copy structure, overwrite values by calling simulator_fn per sample)
-    - Create context tokens: `Tokens.from_pytree(y_simulated, sample_ndims=1)` (1 sample dim for stacked samples)
-    - Create param tokens: `Tokens.from_pytree(theta_samples, sample_ndims=1)`
-    - Call fit_fast: `tfmpe_r0, (train_loss_r0, val_loss_r0) = fit_fast(tfmpe, theta_samples_tokens, y_simulated_tokens, ...)`
-    - Collect losses: `all_losses = [(train_loss_r0, val_loss_r0)]`
-  - Handle PRNG key splitting for fit_fast call
-  - Add inline comments explaining round 0 purpose
-  - Purpose: Train initial local likelihood estimator
-  - _Requirements: 2.1_
-  - _Leverage: fit_fast() in same file, Tokens.from_pytree() from preprocessing_
+  - **Step 3a - First fit: Train p(y|theta) with n=1 local**:
+    - Sample theta from prior with n=1
+    - Simulate y observations with n=1
+    - Create tokens: params=theta, context=y
+    - Call fit_fast() with n_val_samples validation samples
+    - Store: train_loss_local, val_loss_local
+  - **Step 3b - Prepare data for second fit: Generate theta_full, sample z**:
+    - Extract globals: theta_global = {k: v for k, v in theta if k in global_names}
+    - Generate locals with n=n_groups: theta_local_expanded = local_fn(rng, theta_global, n_groups)
+    - Combine: theta_full = {**theta_global, **theta_local_expanded}
+    - Expand y to n_groups via broadcasting
+    - Sample z via tfmpe.sample_posterior with context=theta_full, params=y_template
+  - **Step 3c - Second fit: Train p(theta,z|y) with n=n_groups**:
+    - Create param tokens from theta_full
+    - Create context tokens from sampled z
+    - Do NOT use combine_tokens() - use theta_full and z_full directly
+    - Call fit_fast() with n_val_samples validation samples
+    - Store: train_loss_global, val_loss_global
+  - Return 4-tuple: (train_loss_local, val_loss_local, train_loss_global, val_loss_global)
+  - Purpose: Full Round 0 implementation with two-fit pattern matching legacy algorithm
 
-### Task 4: Implement Rounds 1+ (Posterior Sampling + Local Likelihood + Global Posterior)
+### Task 4: Implement Rounds 1+ (Currently NotImplementedError)
 
-- [ ] 4. Implement iterative round logic in `fit_bottom_up()` function
+- [ ] 4. Round 1+ implementation deferred
   - File: `tfmpe/estimators/training.py`
-  - After Round 0, add loop: `for round_idx in range(1, n_rounds):`
-  - **Step 4a - Posterior Sampling**:
-    - Sample posterior: `theta_samples = tfmpe.sample_posterior(context_tokens, n_samples_per_round, rng_posterior)`
-    - where context_tokens is Tokens of y_obs (create once before loop, reuse)
-  - **Step 4b - Local Likelihood Training**:
-    - Simulate new observations for sampled thetas: `y_new = simulator_fn(theta_samples)`
-    - Create context tokens from y_new: `context_tokens_local = Tokens.from_pytree(y_new, ...)`
-    - Create param tokens from thetas: `param_tokens_local = Tokens.from_pytree(theta_samples, ...)`
-    - Call fit_fast for local likelihood: `tfmpe, (train_loss_local, val_loss_local) = fit_fast(...)`
-  - **Step 4c - Global Posterior Training**:
-    - Decode parameter estimates from local likelihood: `theta_improved = tfmpe.sample_posterior(context_tokens_local, n_samples_per_round, rng_decode)`
-    - Re-create context tokens from original y_obs (fixed observed context)
-    - Create param tokens for global posterior (theta + z):
-      - Need to construct dict with both theta keys and latent z keys
-      - Use `Tokens.from_pytree()` with expanded key set
-    - Call fit_fast for global posterior: `tfmpe, (train_loss_global, val_loss_global) = fit_fast(...)`
-  - Append losses: `all_losses.append((train_loss_global, val_loss_global))` (or combine local+global per round as needed)
-  - Add inline comments for each step
-  - Purpose: Iteratively refine posteriors through rounds
-  - _Requirements: 2.2_
-  - _Leverage: TFMPE.sample_posterior(), fit_fast(), Tokens.from_pytree()_
+  - **Current Status**: Function raises NotImplementedError if n_rounds > 1
+  - **Future Work**: Implement iterative refinement similar to Round 0 but with:
+    - Posterior sampling from previous round instead of prior sampling
+    - Same two-fit pattern (local n=1, then global n=n_groups)
+  - Purpose: Support multi-round training (deferred for MVP)
 
-### Task 5: Handle Return Value and Finalize Function
+### Task 5: Finalize and Debug Integration
 
-- [ ] 5. Complete `fit_bottom_up()` return value and error handling
+- [ ] 5. Complete `fit_bottom_up()` implementation and fix shape issues
   - File: `tfmpe/estimators/training.py`
-  - Add validation at function start:
-    - Check `n_rounds >= 1`: raise ValueError with message
-    - Check optimizer is valid (basic type check)
-  - Ensure all_losses is properly formatted: list of (train_losses, val_losses) tuples, one per round
-  - Return statement: `return tfmpe, all_losses`
-  - Add docstring section documenting non-jittable behavior and expected usage
-  - Add error scenarios to docstring: ValueError cases
-  - Purpose: Establish complete, validated function with error handling
+  - **Current implementation status**:
+    - Function signature: ✓ Correct
+    - Round 0 logic: ✓ Implemented
+    - Validation: ✓ NotImplementedError for n_rounds > 1
+    - Return value: ✓ 4-tuple losses
+  - **Known issues to fix**:
+    - Shape mismatch in transformer embedding (combining tokens from n=1 and n=n_groups)
+    - Solution: Remove combine_tokens() calls in second fit, use theta_full and z_full directly as created
+  - **Testing**: Run E2E test and fix shape mismatches
+  - Purpose: Complete MVP implementation (Round 0 only) with passing E2E test
   - _Requirements: 4.1, 3.1_
-  - _Leverage: error handling patterns in fit_fast() docstring_
 
 ### Task 6: Run E2E Test and Debug Integration Issues
 

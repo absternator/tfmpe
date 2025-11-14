@@ -268,8 +268,9 @@ class TestE2ETrainingFast:
 class TestE2ETrainingBottomUp:
     """Test fit_bottom_up() multi-round bottom-up training."""
 
-    # Model hyperparameters
-    n_obs: int = 20
+    # Test parameters
+    n_groups: int = 2
+    n_obs: int = 2
 
     @pytest.fixture
     def prior_fn(self):
@@ -372,7 +373,12 @@ class TestE2ETrainingBottomUp:
         return _local_fn
 
     @pytest.fixture
-    def tfmpe_instance(self, prior_fn) -> TFMPE:
+    def labeller(self) -> Labeller:
+        # Create global labeller with all keys
+        return Labeller.for_keys(['sigma', 'mu', 'y'])
+
+    @pytest.fixture
+    def tfmpe_instance(self, prior_fn, labeller) -> TFMPE:
         """TFMPE with Transformer vector field."""
         # Generate training data using prior_fn/simulator_fn
         rng = jax.random.PRNGKey(42)
@@ -381,15 +387,17 @@ class TestE2ETrainingBottomUp:
 
         # Convert to Tokens
         train_params_tokens = Tokens.from_pytree(
-            train_params, sample_ndims=1
+            train_params,
+            sample_ndims=1,
+            labeller=labeller
         )
 
         config = TransformerConfig(
-            latent_dim=32,
-            n_encoder=2,
-            n_decoder=2,
-            n_heads=2,
-            n_ff=64,
+            latent_dim=16,
+            n_encoder=1,
+            n_decoder=1,
+            n_heads=1,
+            n_ff=2,
         )
 
         rngs = nnx.Rngs(
@@ -408,12 +416,12 @@ class TestE2ETrainingBottomUp:
             vf_network=transformer,
             base_dist=base_dist,
             solver=diffrax.Dopri5(),
-            ode_kwargs={'rtol': 1e-3, 'atol': 1e-3},
         )
 
     def test_fit_bottom_up_trains_successfully(
         self, tfmpe_instance: TFMPE, prior_fn, simulator_fn,
-        local_fn
+        local_fn,
+        labeller
     ) -> None:
         """Test fit_bottom_up() trains without errors.
 
@@ -431,12 +439,14 @@ class TestE2ETrainingBottomUp:
         - Returns list of 2 loss tuples (one per round)
         - All losses are finite
         """
+
+
         # Generate y_obs using simulator_fn with full n_groups
         rng = jax.random.PRNGKey(42)
         rng, key = jax.random.split(rng)
-        params = prior_fn(key, n=10, n_samples=1)
+        params = prior_fn(key, n=self.n_groups, n_samples=1)
         rng, key = jax.random.split(rng)
-        y_obs = simulator_fn(key, params, n=10)
+        y_obs = simulator_fn(key, params, n=self.n_groups)
 
         optimizer = optax.adam(learning_rate=1e-3)
         opt = nnx.Optimizer(tfmpe_instance, optimizer, wrt=nnx.Param)
@@ -448,9 +458,6 @@ class TestE2ETrainingBottomUp:
             cross_local=[('mu', 'y', (0, 0))]
         )
 
-        # Create global labeller with all keys
-        labeller = Labeller.for_keys(['sigma', 'mu', 'y'])
-
         trained_tfmpe, all_losses = fit_bottom_up(
             tfmpe=tfmpe_instance,
             y_obs=y_obs,
@@ -458,10 +465,10 @@ class TestE2ETrainingBottomUp:
             prior_fn=prior_fn,
             local_fn=local_fn,
             global_names=['sigma'],
-            n_groups=10,
+            n_groups=self.n_groups,
             n_rounds=1,
-            n_samples_per_round=1000,
-            n_val_samples=100,
+            n_samples_per_round=100,
+            n_val_samples=10,
             opt=opt,
             n_iter_per_round=100,
             batch_size=100,

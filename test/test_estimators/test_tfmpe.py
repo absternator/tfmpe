@@ -483,7 +483,7 @@ class TestPosteriorSamplingBenchmark:
             n_encoder=1,
             n_decoder=1,
             n_heads=1,
-            n_ff=32,
+            n_ff=2,
         )
         rngs = nnx.Rngs(
             params=jax.random.PRNGKey(0),

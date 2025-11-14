@@ -152,7 +152,7 @@ class TFMPE(nnx.Module):
         Base distribution with sample(shape) and
         log_prob(x) methods
     solver : diffrax solver instance
-        ODE solver (default: Heun())
+        ODE solver (default: Dopri5())
     ode_kwargs : dict
         ODE solver options (rtol, atol)
     """
@@ -188,7 +188,7 @@ class TFMPE(nnx.Module):
         self.vf_network = vf_network
         self.base_dist = base_dist
         self.solver = solver if solver is not None else (
-            diffrax.Heun()
+            diffrax.Dopri5()
         )
 
         # Set ODE solver parameters
@@ -303,7 +303,8 @@ def _make_stateless(model: TokenisedVectorField) -> TokenisedVectorField:
             context: Tokens, params: Tokens, time: Array
         ) -> Array:
             model = nnx.merge(graphdef, state)
-            return model(context, params, time)
+            vf = model(context, params, time)
+            return vf
 
         return stateless_vf_fn
 

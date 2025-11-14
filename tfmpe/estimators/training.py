@@ -500,15 +500,8 @@ def fit_bottom_up(
     )
 
     # Create training tokens for second fit
-    train_params_tokens = combine_tokens(
-        train_params_tokens,
-        context_tokens
-    )
-
-    train_context_tokens = combine_tokens(
-        train_context_tokens,
-        y_n
-    )
+    train_params_tokens = context_tokens
+    train_context_tokens = y_n
 
     # Second fit_fast (back to training mode)
     tfmpe.train()

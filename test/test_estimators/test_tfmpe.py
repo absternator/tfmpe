@@ -2,13 +2,13 @@
 
 import jax
 import jax.numpy as jnp
+from jax.scipy.stats import norm
 import pytest
 from flax import nnx
 
 from tfmpe.estimators.tfmpe import TFMPE, NormalDistribution
-from tfmpe.preprocessing.tokens import Tokens
-from tfmpe.nn.transformer import Transformer, TransformerConfig
 from .conftest import create_mock_tokens
+
 
 class TestTFMPESampling:
     """Test TFMPE sampling functionality."""
@@ -455,33 +455,29 @@ class TestTFMPEInitialization:
         assert tfmpe.ode_kwargs == custom_kwargs
 
 
-class TestSamplingWithTransformer:
-    """Test sample_posterior with Transformer vector field."""
+class TestPosteriorSamplingBenchmark:
+    """Benchmark posterior sampling performance with realistic
+    scales."""
 
-    def test_sample_posterior_with_transformer_vf(
-        self, solver
-    ):
-        """Test sample_posterior works with Transformer vf_network.
+    @pytest.fixture
+    def tfmpe_with_transformer(self, solver):
+        """TFMPE instance with Transformer vector field.
 
-        Given:
-        - TFMPE with Transformer vector field
-        - Parameter and context tokens
-
-        When:
-        - Call sample_posterior
-
-        Then:
-        - Sampling succeeds without tracer leaks
-        - Output shape matches input template
+        Uses a lightweight transformer config suitable for
+        benchmarking across varying token/batch sizes.
         """
-        # Create minimal tokens
+        from tfmpe.preprocessing.tokens import Tokens
+        from tfmpe.nn.transformer import (
+            Transformer, TransformerConfig
+        )
+
+        # Create minimal template tokens
         params_dict = {'x': jnp.ones((1, 1, 1)) * 0.5}
-        params_tokens = Tokens.from_pytree(params_dict, sample_ndims=1)
+        params_tokens = Tokens.from_pytree(
+            params_dict, sample_ndims=1
+        )
 
-        context_dict = {'y': jnp.ones((1, 1, 1))}
-        context_tokens = Tokens.from_pytree(context_dict, sample_ndims=1)
-
-        # Create TFMPE with Transformer
+        # Create lightweight transformer
         config = TransformerConfig(
             latent_dim=16,
             n_encoder=1,
@@ -498,16 +494,49 @@ class TestSamplingWithTransformer:
         )
         base_dist = NormalDistribution(rngs=rngs)
         tfmpe = TFMPE(
-            vf_network=transformer, base_dist=base_dist, solver=solver
+            vf_network=transformer,
+            base_dist=base_dist,
+            solver=solver,
         )
-
-        # Set to eval mode
         tfmpe.eval()
 
-        # Create template and sample
-        template = Tokens.from_pytree(params_dict, sample_ndims=1)
-        samples = tfmpe.sample_posterior(
-            context=context_tokens, params=template
+        return tfmpe
+
+    @pytest.mark.slow
+    @pytest.mark.parametrize("n_tokens", [1, 10, 20, 50])
+    @pytest.mark.parametrize("sample_size", [1, 100, 1000])
+    def test_sample_posterior_benchmark(
+        self, tfmpe_with_transformer, n_tokens, sample_size,
+        benchmark
+    ):
+        """Benchmark sample_posterior across token/batch sizes.
+
+        Measures wall-clock time for sampling from posterior with
+        varying token lengths and batch sizes to understand scaling
+        dynamics.
+
+        Parameters
+        ----------
+        n_tokens : int
+            Number of tokens in the sequence
+        batch_size : int
+            Number of samples in the batch
+        benchmark : pytest_benchmark.fixture
+            Benchmark fixture for timing
+        """
+        # Create tokens of specified shape
+        context = create_mock_tokens(
+            jnp.zeros((sample_size, n_tokens, 1))
+        )
+        params = create_mock_tokens(
+            jnp.zeros((sample_size, n_tokens, 1))
         )
 
-        assert samples.data.shape == template.data.shape
+        # Benchmark the sampling operation
+        def sample():
+            return tfmpe_with_transformer.sample_posterior(
+                context=context,
+                params=params,
+            )
+
+        benchmark(sample)

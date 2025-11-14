@@ -89,6 +89,7 @@ def fit_fast(
     val_context: Tokens,
     opt: nnx.Optimizer,
     n_iter: int,
+    batch_size: int,
     rng: PRNGKeyArray,
 ) -> Tuple[TFMPE, Tuple[Array, Array]]:
     """Speed-optimized training loop using JIT compilation.
@@ -112,6 +113,8 @@ def fit_fast(
         NNX optimizer instance already initialized with tfmpe
     n_iter : int
         Number of training iterations
+    batch_size : int
+        Number of samples per batch
     rng : PRNGKeyArray
         Random number generator key
 
@@ -123,7 +126,6 @@ def fit_fast(
         - validation losses shape (n_iter,)
     """
     n_train = train_params.data.shape[0]
-    batch_size = max(1, n_train // 2)
     n_batches = n_train // batch_size
 
     # Batch body: process single batch
@@ -277,8 +279,10 @@ def fit_bottom_up(
     n_val_samples: int,
     opt: nnx.Optimizer,
     n_iter_per_round: int,
+    batch_size: int,
     rng: PRNGKeyArray,
     independence: Independence,
+    labeller: Labeller,
 ) -> Tuple[TFMPE, List[Tuple[Array, Array, Array, Array]]]:
     """Multi-round bottom-up training algorithm.
 
@@ -320,10 +324,16 @@ def fit_bottom_up(
         NNX optimizer instance (pre-initialized with tfmpe)
     n_iter_per_round : int
         Training iterations per round
+    batch_size : int
+        Number of samples per batch for fit_fast calls
     rng : PRNGKeyArray
         PRNG key for sampling
     independence : Independence
         Independence structure for token creation
+    labeller : Labeller
+        Labeller instance with label mapping for all parameter and
+        observation keys. Must include all possible keys from prior_fn,
+        simulator_fn, and local_fn outputs.
 
     Returns
     -------
@@ -371,14 +381,16 @@ def fit_bottom_up(
     # Simulate observations
     y = simulator_fn(key_sim, theta, n=1)
 
-    # Create training tokens
+    # Create training tokens with global labeller
     train_params_tokens = Tokens.from_pytree(
         y,
+        labeller=labeller,
         sample_ndims=1,
         independence=independence,
     )
     train_context_tokens = Tokens.from_pytree(
         theta,
+        labeller=labeller,
         sample_ndims=1,
         independence=independence,
     )
@@ -394,11 +406,13 @@ def fit_bottom_up(
     val_y = simulator_fn(key_val_sim, val_theta, n=1)
     val_params_tokens = Tokens.from_pytree(
         val_y,
+        labeller=labeller,
         sample_ndims=1,
         independence=independence,
     )
     val_context_tokens = Tokens.from_pytree(
         val_theta,
+        labeller=labeller,
         sample_ndims=1,
         independence=independence,
     )
@@ -414,6 +428,7 @@ def fit_bottom_up(
         val_context=val_context_tokens,
         opt=opt,
         n_iter=n_iter_per_round,
+        batch_size=batch_size,
         rng=key_fit,
     )
     train_loss_local, val_loss_local = first_losses
@@ -429,6 +444,7 @@ def fit_bottom_up(
     theta_n = {**theta_global, **theta_local}
     context_tokens = Tokens.from_pytree(
         theta_n,
+        labeller=labeller,
         sample_ndims=1,
         independence=independence,
     )
@@ -443,6 +459,7 @@ def fit_bottom_up(
     )
     y_template_tokens = Tokens.from_pytree(
         y_template,
+        labeller=labeller,
         sample_ndims=1,
         independence=independence,
     )
@@ -471,11 +488,13 @@ def fit_bottom_up(
 
     val_params_tokens = Tokens.from_pytree(
         val_theta,
+        labeller=labeller,
         sample_ndims=1,
         independence=independence,
     )
     val_context_tokens = Tokens.from_pytree(
         val_y,
+        labeller=labeller,
         sample_ndims=1,
         independence=independence,
     )
@@ -502,6 +521,7 @@ def fit_bottom_up(
         val_context=val_context_tokens,
         opt=opt,
         n_iter=n_iter_per_round,
+        batch_size=batch_size,
         rng=key_fit,
     )
     train_loss_global, val_loss_global = second_losses

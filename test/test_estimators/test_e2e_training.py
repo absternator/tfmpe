@@ -4,6 +4,7 @@ Tests complete training pipelines on realistic hierarchical models
 with both speed-optimized and memory-efficient training loops.
 """
 
+import diffrax
 import jax
 import jax.numpy as jnp
 import optax
@@ -16,7 +17,7 @@ from tfmpe.estimators.training import (
 )
 from tfmpe.preprocessing.tokens import Tokens
 from tfmpe.preprocessing.generator import TokenGenerator
-from tfmpe.preprocessing.utils import Independence
+from tfmpe.preprocessing.utils import Independence, Labeller
 from tfmpe.nn.transformer import Transformer, TransformerConfig
 from jaxtyping import PRNGKeyArray
 
@@ -149,6 +150,7 @@ class TestE2ETrainingFast:
         return TFMPE(
             vf_network=transformer,
             base_dist=base_dist,
+            solver=diffrax.Dopri5(),
             ode_kwargs={'rtol': 1e-3, 'atol': 1e-3},
         )
 
@@ -164,7 +166,7 @@ class TestE2ETrainingFast:
         - Validation data (3 samples)
 
         When:
-        - Call fit_fast() for 5 iterations
+        - Call fit_fast() for 5 iterations with batch_size=5
 
         Then:
         - Training completes without errors
@@ -185,6 +187,7 @@ class TestE2ETrainingFast:
             val_context=val_context,
             opt=opt,
             n_iter=5,
+            batch_size=5,
             rng=rng,
         )
 
@@ -228,7 +231,7 @@ class TestE2ETrainingFast:
         - Training and validation data
 
         When:
-        - Call jit(fit_fast)(...) for 2 iterations
+        - Call jit(fit_fast)(...) for 2 iterations with batch_size=5
 
         Then:
         - JIT compilation succeeds
@@ -240,7 +243,10 @@ class TestE2ETrainingFast:
         opt = nnx.Optimizer(tfmpe_instance, optimizer, wrt=nnx.Param)
         rng = jax.random.PRNGKey(42)
 
-        jitted_fit = nnx.jit(fit_fast, static_argnames=('n_iter',))
+        jitted_fit = nnx.jit(
+            fit_fast,
+            static_argnames=('n_iter', 'batch_size')
+        )
 
         trained_tfmpe, losses = jitted_fit(
             tfmpe=tfmpe_instance,
@@ -250,6 +256,7 @@ class TestE2ETrainingFast:
             val_context=val_context,
             opt=opt,
             n_iter=2,
+            batch_size=5,
             rng=rng,
         )
 
@@ -400,6 +407,7 @@ class TestE2ETrainingBottomUp:
         return TFMPE(
             vf_network=transformer,
             base_dist=base_dist,
+            solver=diffrax.Dopri5(),
             ode_kwargs={'rtol': 1e-3, 'atol': 1e-3},
         )
 
@@ -440,6 +448,9 @@ class TestE2ETrainingBottomUp:
             cross_local=[('mu', 'y', (0, 0))]
         )
 
+        # Create global labeller with all keys
+        labeller = Labeller.for_keys(['sigma', 'mu', 'y'])
+
         trained_tfmpe, all_losses = fit_bottom_up(
             tfmpe=tfmpe_instance,
             y_obs=y_obs,
@@ -449,12 +460,14 @@ class TestE2ETrainingBottomUp:
             global_names=['sigma'],
             n_groups=10,
             n_rounds=1,
-            n_samples_per_round=10,
-            n_val_samples=5,
+            n_samples_per_round=1000,
+            n_val_samples=100,
             opt=opt,
-            n_iter_per_round=5,
+            n_iter_per_round=100,
+            batch_size=100,
             rng=rng,
             independence=independence,
+            labeller=labeller,
         )
 
         # Check TFMPE instance returned

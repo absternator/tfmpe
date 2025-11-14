@@ -155,6 +155,12 @@ class Embedding(nnx.Module):
         sample_shape = values.shape[:-2]
         n_tokens = values.shape[-2]
 
+        # Expand labels
+        labels_emb = jnp.broadcast_to(
+            labels_emb,
+            sample_shape + (n_tokens,) + (labels_emb.shape[-1],)
+        )
+
         # Create time (zeros for now)
         time = jnp.zeros(sample_shape)
         time_expanded = jnp.reshape(

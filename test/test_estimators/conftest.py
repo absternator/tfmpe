@@ -14,15 +14,15 @@ def create_mock_tokens(data: jnp.ndarray) -> Tokens:
     Parameters
     ----------
     data : Array
-        Data array for the tokens, shape (n_tokens, batch)
+        Data array for the tokens, shape (sample_size, n_tokens, batch)
 
     Returns
     -------
     Tokens
         Mock Tokens object with minimal setup
     """
-    n_tokens = data.shape[0]
-    batch_size = data.shape[1]
+    n_tokens = data.shape[1]
+    batch_size = data.shape[2]
     return Tokens(
         data=data,
         labels=jnp.zeros(n_tokens, dtype=jnp.int32),

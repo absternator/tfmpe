@@ -6,11 +6,10 @@ import diffrax
 import jax
 import jax.numpy as jnp
 from flax import nnx
-from jaxtyping import Array, PRNGKeyArray
+from jaxtyping import Array
 
 from ..preprocessing.tokens import Tokens
 from .ode import solve_forward_ode, solve_augmented_ode
-
 
 class TokenisedVectorField(Protocol):
     """Protocol for vector field networks on tokenised data.
@@ -238,17 +237,9 @@ class TFMPE(nnx.Module):
         # Sample from base distribution into params.data
         params.data = self.base_dist.sample(params.data.shape)
 
-        graphdef, state = nnx.split(self.vf_network)
-
-        def stateless_vf_fn(
-            context: Tokens, params: Tokens, time: Array
-        ) -> Array:
-            model = nnx.merge(graphdef, state)
-            return model(context, params, time)
-
         # Solve forward ODE using ODE helper
         params = solve_forward_ode(
-            vf_fn=stateless_vf_fn,
+            vf_fn=_make_stateless(self.vf_network),
             context=context,
             params=params,
             solver=self.solver,
@@ -303,3 +294,17 @@ class TFMPE(nnx.Module):
         log_prob = log_prob_base + log_det
 
         return log_prob
+
+def _make_stateless(model: TokenisedVectorField) -> TokenisedVectorField:
+    if isinstance(model, nnx.Module):
+        graphdef, state = nnx.split(model)
+
+        def stateless_vf_fn(
+            context: Tokens, params: Tokens, time: Array
+        ) -> Array:
+            model = nnx.merge(graphdef, state)
+            return model(context, params, time)
+
+        return stateless_vf_fn
+
+    return model

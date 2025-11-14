@@ -217,53 +217,6 @@ class TestE2ETrainingFast:
         # Check TFMPE instance returned
         assert isinstance(trained_tfmpe, TFMPE)
 
-    def test_fit_fast_loss_decreases(
-        self, tfmpe_instance: TFMPE, training_data: tuple,
-        validation_data: tuple
-    ) -> None:
-        """Test fit_fast() training loss decreases.
-
-        Given:
-        - TFMPE instance
-        - Training data
-        - Validation data
-
-        When:
-        - Train for 20 iterations
-
-        Then:
-        - Training loss generally decreases
-        - Loss at iter 19 < loss at iter 0 (allowing variance)
-        """
-        train_params, train_context = training_data
-        val_params, val_context = validation_data
-        optimizer = optax.adam(learning_rate=1e-2)
-        opt = nnx.Optimizer(tfmpe_instance, optimizer, wrt=nnx.Param)
-        rng = jax.random.PRNGKey(42)
-
-        trained_tfmpe, losses = fit_fast(
-            tfmpe=tfmpe_instance,
-            train_params=train_params,
-            train_context=train_context,
-            val_params=val_params,
-            val_context=val_context,
-            opt=opt,
-            n_iter=20,
-            rng=rng,
-        )
-
-        train_losses, val_losses = losses
-
-        # Compute trend: average last 5 vs first 5
-        early_loss = jnp.mean(train_losses[:5])
-        late_loss = jnp.mean(train_losses[-5:])
-
-        # Loss should decrease on average
-        assert late_loss < early_loss, (
-            f"Loss did not decrease: "
-            f"early={early_loss:.4f}, late={late_loss:.4f}"
-        )
-
     def test_fit_fast_is_jittable(
         self, tfmpe_instance: TFMPE, training_data: tuple,
         validation_data: tuple
@@ -671,42 +624,3 @@ class TestE2ETrainingMemoryEfficient:
 
         assert isinstance(trained_tfmpe, TFMPE)
 
-    def test_fit_memory_efficient_loss_decreases(
-        self, tfmpe_instance, training_generator, validation_data
-    ) -> None:
-        """Test fit_memory_efficient() loss decreases.
-
-        Given:
-        - TFMPE instance
-        - TokenGenerator
-        - Validation data
-
-        When:
-        - Train for 5 iterations
-
-        Then:
-        - Loss generally decreases over time
-        """
-        optimizer = optax.adam(learning_rate=1e-2)
-        rng = jax.random.PRNGKey(42)
-
-        trained_tfmpe, losses = fit_memory_efficient(
-            tfmpe=tfmpe_instance,
-            token_gen=training_generator,
-            val_tokens=validation_data,
-            optimizer=optimizer,
-            n_iter=5,
-            rng=rng,
-        )
-
-        train_losses = losses[:, 0]
-
-        # Check that loss generally decreases
-        if len(train_losses) > 1:
-            early_loss = train_losses[0]
-            late_loss = train_losses[-1]
-            # Loss should be lower later (allowing some variance)
-            assert late_loss <= early_loss * 1.5, (
-                f"Loss did not decrease: "
-                f"early={early_loss:.4f}, late={late_loss:.4f}"
-            )

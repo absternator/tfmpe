@@ -10,7 +10,6 @@ from tfmpe.preprocessing.flatten import (
     flatten_leaf,
     flatten_pytree,
 )
-from tfmpe.preprocessing.utils import SliceInfo
 
 @pytest.mark.parametrize(
     "sample_ndims,event_shape,batch_shape,max_batch_size",

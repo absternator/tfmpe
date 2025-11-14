@@ -5,7 +5,7 @@ from typing import Callable, Tuple
 import diffrax
 import jax
 import jax.numpy as jnp
-from jaxtyping import Array, Scalar, PRNGKeyArray
+from jaxtyping import Array, Scalar
 
 from ..preprocessing.tokens import Tokens
 

@@ -15,7 +15,6 @@ from tfmpe.estimators.tfmpe import TFMPE
 from tfmpe.preprocessing.generator import TokenGenerator
 from tfmpe.preprocessing.tokens import Tokens
 from tfmpe.preprocessing.utils import Independence, Labeller
-from tfmpe.preprocessing.combine import combine_tokens
 
 
 def cfm_loss(

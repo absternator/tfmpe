@@ -8,7 +8,7 @@ from flax import nnx
 from tfmpe.estimators.tfmpe import TFMPE, NormalDistribution
 from tfmpe.estimators.training import cfm_loss
 from tfmpe.preprocessing.tokens import Tokens
-from jaxtyping import Array, PRNGKeyArray
+from jaxtyping import Array
 
 
 class SimpleVectorField:
@@ -80,7 +80,6 @@ class TestCFMLossBatched:
         times = jax.random.uniform(
             jax.random.PRNGKey(44), (batch_size,)
         )
-        rng = jax.random.PRNGKey(45)
 
         losses = cfm_loss(
             tfmpe=tfmpe_instance,
@@ -134,9 +133,8 @@ class TestCFMLossBatched:
             sample_ndims=1,
         )
 
-        rng = jax.random.PRNGKey(45)
-
         # Test multiple random time batches
+        rng = jax.random.PRNGKey(44)
         for i in range(5):
             times = jax.random.uniform(
                 jax.random.fold_in(rng, i), (batch_size,)
@@ -189,7 +187,6 @@ class TestCFMLossBatched:
         times = jax.random.uniform(
             jax.random.PRNGKey(44), (batch_size,)
         )
-        rng = jax.random.PRNGKey(45)
 
         losses = cfm_loss(
             tfmpe=tfmpe_instance,

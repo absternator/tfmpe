@@ -2,7 +2,6 @@
 
 import jax
 import jax.numpy as jnp
-from jax.scipy.stats import norm
 import pytest
 from flax import nnx
 
@@ -52,7 +51,6 @@ class TestTFMPESampling:
         - Output shape matches params shape
         - All values are finite
         """
-        rng = jax.random.PRNGKey(42)
         context = create_mock_tokens(jnp.zeros((2, 1)))
         params = create_mock_tokens(jnp.zeros((2, 1)))
 
@@ -88,7 +86,6 @@ class TestTFMPESampling:
         - Self-attention mask matches params
         - Slices metadata is preserved
         """
-        rng = jax.random.PRNGKey(42)
         context = create_mock_tokens(jnp.zeros((2, 1)))
         params = create_mock_tokens(jnp.zeros((2, 1)))
 
@@ -243,7 +240,6 @@ class TestTFMPESampling:
         - Output shape matches params shape
         - All values finite
         """
-        rng = jax.random.PRNGKey(42)
         context = create_mock_tokens(
             jnp.zeros((n_tokens, batch_size))
         )
@@ -415,7 +411,8 @@ class TestTFMPEInitialization:
         - Instance created successfully
         - Attributes set correctly
         """
-        vf = lambda c, p, t: jnp.zeros_like(p.data)
+        def vf(context, params, time):
+            return jnp.zeros_like(params.data)
 
         rngs = nnx.Rngs(params=jax.random.PRNGKey(0))
         tfmpe = TFMPE(
@@ -441,7 +438,8 @@ class TestTFMPEInitialization:
         Then:
         - ODE kwargs stored correctly
         """
-        vf = lambda c, p, t: jnp.zeros_like(p.data)
+        def vf(context, params, time):
+            return jnp.zeros_like(params.data)
 
         rngs = nnx.Rngs(params=jax.random.PRNGKey(0))
         custom_kwargs = {'rtol': 1e-3, 'atol': 1e-4}

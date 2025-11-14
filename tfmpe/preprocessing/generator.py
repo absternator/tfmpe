@@ -10,7 +10,7 @@ import jax.random as jr
 from jaxtyping import Array
 
 from .tokens import Tokens
-from .utils import Independence, Labeller
+from .utils import Independence
 
 
 class TokenGenerator:

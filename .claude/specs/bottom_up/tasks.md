@@ -19,7 +19,7 @@ Each task is scoped to 1-3 related files, completable in 15-30 minutes, with a s
 
 ### Task 1: Create E2E Test for Bottom-Up Training (TEST FIRST)
 
-- [ ] 1. Write `TestE2ETrainingBottomUp` test class in test_e2e_training.py
+- [x] 1. Write `TestE2ETrainingBottomUp` test class in test_e2e_training.py
   - File: `test/test_estimators/test_e2e_training.py`
   - Create new test class `TestE2ETrainingBottomUp` after existing `TestE2ETrainingFast` class
   - Add test method `test_fit_bottom_up_trains_successfully()` that:
@@ -37,7 +37,7 @@ Each task is scoped to 1-3 related files, completable in 15-30 minutes, with a s
 
 ### Task 2: Implement Core `fit_bottom_up()` Function Skeleton
 
-- [ ] 2. Implement `fit_bottom_up()` with corrected signature
+- [x] 2. Implement `fit_bottom_up()` with corrected signature
   - File: `tfmpe/estimators/training.py`
   - **Final Signature**:
     ```python
@@ -68,7 +68,7 @@ Each task is scoped to 1-3 related files, completable in 15-30 minutes, with a s
 
 ### Task 3: Implement Round 0 (Two-fit with n=1 local, then n=n_groups)
 
-- [ ] 3. Implement Round 0 in `fit_bottom_up()` function
+- [x] 3. Implement Round 0 in `fit_bottom_up()` function
   - File: `tfmpe/estimators/training.py`
   - **Step 3a - First fit: Train p(y|theta) with n=1 local**:
     - Sample theta from prior with n=1

@@ -280,7 +280,7 @@ class TFMPE(nnx.Module):
         # Solve augmented ODE to get trace-based log determinant
         rng = jax.random.PRNGKey(0)
         theta, log_det = solve_augmented_ode(
-            vf_fn=self.vf_network,
+            vf_fn=_make_stateless(self.vf_network),
             context=context,
             params=theta,
             solver=self.solver,

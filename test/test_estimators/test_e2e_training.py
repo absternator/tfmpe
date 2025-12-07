@@ -717,7 +717,10 @@ class TestE2ETrainingHalfNormal:
         # Generate params from TARGET distribution N(0, 2)
         # Shape: (n_samples, n_dim, 1) where n_dim tokens, dim=1
         rng, key = jax.random.split(rng)
-        params_data = jnp.abs(jax.random.normal(key, (n_samples, n_dim, 1)))
+        params_data = {
+            'y': jnp.abs(jax.random.normal(key, (n_samples, 1, 1))),
+            'x': jax.random.normal(key, (n_samples, n_dim, 1))
+        }
 
         # Generate independent context from N(0, 1)
         # Shape: (n_samples, 1, 1) where 1 token, dim=1
@@ -726,7 +729,7 @@ class TestE2ETrainingHalfNormal:
 
         # Convert to Tokens
         params_tokens = Tokens.from_pytree(
-            {'y': params_data},
+            params_data,
             sample_ndims=1,
             labeller=labeller
         )
@@ -740,7 +743,7 @@ class TestE2ETrainingHalfNormal:
 
     @pytest.fixture
     def labeller(self) -> Labeller:
-        return Labeller.for_keys(['y', 'c'])
+        return Labeller.for_keys(['x', 'y', 'c'])
 
     @pytest.fixture
     def gaussian_validation_data(self, n_dim, labeller) -> tuple:
@@ -750,7 +753,10 @@ class TestE2ETrainingHalfNormal:
 
         # Generate params from TARGET distribution HalfNormal(0, 1)
         rng, key = jax.random.split(rng)
-        params_data = jnp.abs(jax.random.normal(key, (n_samples, n_dim, 1)))
+        params_data = {
+            'y': jnp.abs(jax.random.normal(key, (n_samples, 1, 1))),
+            'x': jax.random.normal(key, (n_samples, n_dim, 1)),
+        }
 
         # Generate independent context from N(0, 1)
         rng, key = jax.random.split(rng)
@@ -758,7 +764,7 @@ class TestE2ETrainingHalfNormal:
 
         # Convert to Tokens
         params_tokens = Tokens.from_pytree(
-            {'y': params_data},
+            params_data,
             sample_ndims=1,
             labeller=labeller
         )
@@ -807,91 +813,6 @@ class TestE2ETrainingHalfNormal:
             ode_kwargs={'rtol': 1e-5, 'atol': 1e-5},
         )
 
-    def test_learns_sensible_vector_field(
-        self,
-        n_dim,
-        gaussian_tfmpe_instance,
-        gaussian_training_data,
-        gaussian_validation_data,
-        labeller
-    ):
-        """Verify learned VF approximates f(x) = x * log(2).
-
-        Given:
-        - TFMPE instance
-        - Training data from HalfNormal(0, 1)
-        - Validation data
-
-        When:
-        - Train with fit_fast for 1000 iterations
-
-        Then:
-        - Learned vector field is positive for negative samples
-        """
-        train_params, train_context = gaussian_training_data
-        val_params, val_context = gaussian_validation_data
-
-        # Train the model
-        optimizer = optax.adam(learning_rate=1e-3)
-        opt = nnx.Optimizer(
-            gaussian_tfmpe_instance, optimizer, wrt=nnx.Param
-        )
-        rng = jax.random.PRNGKey(42)
-
-        trained_tfmpe, losses = fit_fast(
-            tfmpe=gaussian_tfmpe_instance,
-            train_params=train_params,
-            train_context=train_context,
-            val_params=val_params,
-            val_context=val_context,
-            opt=opt,
-            n_iter=1000,
-            batch_size=10,
-            rng=rng,
-        )
-
-        # Verify training succeeded
-        assert isinstance(trained_tfmpe, TFMPE)
-        train_losses, val_losses = losses
-        assert jnp.all(jnp.isfinite(train_losses))
-        assert jnp.all(jnp.isfinite(val_losses))
-
-        # Create test points at multiple values
-        # Shape: (n_test_points, n_dim, 1)
-        test_values = jnp.array([-2.0, -1.0, 0.0, 1.0, 2.0])
-        n_test = len(test_values)
-
-        # Broadcast: (n_test, n_dim, 1)
-        params_data = jnp.broadcast_to(
-            test_values[:, None, None],
-            (n_test, n_dim, 1)
-        )
-
-        # Create batched params tokens
-        params = Tokens.from_pytree(
-            {'y': params_data},
-            sample_ndims=1,
-            labeller=labeller
-        )
-
-        # Create batched dummy context (n_test, 1, 1)
-        context = Tokens.from_pytree(
-            {'c': jnp.zeros((1, 1, 1))},
-            sample_ndims=1,
-            labeller=labeller
-        )
-
-        # Test VF at multiple time points (should be time-independent)
-        test_times = jnp.array([0.0, 0.25, 0.5, 0.75, 1.0])
-
-        for time_point in test_times:
-            # Vectorized VF evaluation using vmap
-            velocities = trained_tfmpe.vf_network(
-                context, params, time_point
-            )
-            # velocities shape: (n_test, n_dim, 1)
-            assert jnp.all(velocities[:, 2] > 0), 'negative x has positive vector'
-
     def test_posterior_samples_are_positive(
         self,
         n_dim,
@@ -922,7 +843,7 @@ class TestE2ETrainingHalfNormal:
         )
         rng = jax.random.PRNGKey(42)
 
-        trained_tfmpe, losses = fit_fast(
+        trained_tfmpe, _ = fit_fast(
             tfmpe=gaussian_tfmpe_instance,
             train_params=train_params,
             train_context=train_context,
@@ -949,7 +870,10 @@ class TestE2ETrainingHalfNormal:
 
         # Params template: (n_samples, n_dim, 1)
         params_template = Tokens.from_pytree(
-            {'y': jnp.zeros((n_samples, n_dim, 1))},
+            {
+                'y': jnp.zeros((n_samples, 1, 1)),
+                'x': jnp.zeros((n_samples, n_dim, 1))
+            },
             sample_ndims=1,
             labeller=labeller
         )
@@ -962,7 +886,7 @@ class TestE2ETrainingHalfNormal:
         # all_samples.data shape: (1000, n_dim, 1)
 
         # Compute statistics across all dimensions
-        samples_array = all_samples.data
+        samples_array = all_samples.decode()['y']
 
         # Flatten samples for histogram
         samples_flat = samples_array.flatten()

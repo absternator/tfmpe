@@ -242,6 +242,55 @@ class TFMPE(nnx.Module):
 
         vf_fn = _make_stateless(self.vf_network)
 
+        param_axes = Tokens(
+            data=0,
+            labels=None if source_samples.labels.ndim == 1 else 0,
+            padding_mask=None,
+            functional_inputs=None,
+            self_attention_mask=source_samples.self_attention_mask,
+            slices=source_samples.slices,
+            labeller=source_samples.labeller,
+            independence=source_samples.independence
+        )
+
+        if context.data.shape[0] > 1:
+            def solve_params_with_context(context, param):
+                # Solve forward ODE using ODE helper
+                jax.debug.print("p shape: {}", param.data.shape)
+                jax.debug.print("p shape: {}", param.labels.shape)
+                param = param.with_data(param.data[None,...])
+                param.labels = param.labels[None,...]
+                context = context.with_data(context.data[None,...])
+                context.labels = context.labels[None,...]
+                output_tokens = solve_forward_ode(
+                    vf_fn=vf_fn,
+                    context=context,
+                    params=param,
+                    solver=self.solver,
+                    rtol=self.ode_kwargs["rtol"],
+                    atol=self.ode_kwargs["atol"],
+                )
+                output_tokens = output_tokens.with_data(
+                    output_tokens.data[0]
+                )
+                output_tokens.labels = output_tokens.labels[0]
+                return output_tokens
+
+            context_axes = Tokens(
+                data=0,
+                labels=None if context.labels.ndim == 1 else 0,
+                padding_mask=None,
+                functional_inputs=None,
+                self_attention_mask=context.self_attention_mask,
+                slices=context.slices,
+                labeller=context.labeller,
+                independence=context.independence
+            )
+            return jax.vmap(
+                solve_params_with_context,
+                in_axes=[context_axes, param_axes]
+            )(context, source_samples)
+
         def solve_params(param):
             # Solve forward ODE using ODE helper
             jax.debug.print("p shape: {}", param.data.shape)
@@ -257,19 +306,9 @@ class TFMPE(nnx.Module):
                 atol=self.ode_kwargs["atol"],
             )
 
-        axes = Tokens(
-            data=0,
-            labels=None if source_samples.labels.ndim == 1 else 0,
-            padding_mask=None,
-            functional_inputs=None,
-            self_attention_mask=source_samples.self_attention_mask,
-            slices=source_samples.slices,
-            labeller=source_samples.labeller,
-            independence=source_samples.independence
-        )
         return jax.vmap(
             solve_params,
-            in_axes=[axes]
+            in_axes=[param_axes]
         )(source_samples)
 
     def log_prob_posterior_samples(

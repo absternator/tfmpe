@@ -51,8 +51,8 @@ class TestTFMPESampling:
         - Output shape matches params shape
         - All values are finite
         """
-        context = create_mock_tokens(jnp.zeros((2, 1)))
-        params = create_mock_tokens(jnp.zeros((2, 1)))
+        context = create_mock_tokens(jnp.zeros((1, 2, 1)))
+        params = create_mock_tokens(jnp.zeros((1, 2, 1)))
 
         samples = tfmpe_identity.sample_posterior(
             context=context,
@@ -63,10 +63,69 @@ class TestTFMPESampling:
         assert isinstance(samples, type(context))
 
         # Check shape matches input (single sample)
-        assert samples.data.shape == context.data.shape
+        assert samples.data.shape == params.data.shape
 
         # Check all values are finite
         assert jnp.all(jnp.isfinite(samples.data))
+
+    def test_sample_posterior_batch_params(
+        self,
+        identity_vf,
+        solver
+    ):
+        """Test sample_posterior returns correct shape with batched parameters
+
+        When:
+        - Call sample_posterior()
+
+        Then:
+        - Output shape matches params shape
+        - All values are finite
+        - Vector function receives correct unbatched shapes
+        """
+        # Create spy wrapper to capture function call shapes
+        call_logs = []
+
+        def spy_vf(context, params, t):
+            call_logs.append({
+                'context_shape': context.data.shape,
+                'params_shape': params.data.shape
+            })
+            return identity_vf(context, params, t)
+
+        # Create TFMPE with spied vector field
+        rngs = nnx.Rngs(params=jax.random.PRNGKey(0))
+        tfmpe = TFMPE(
+            vf_network=spy_vf,
+            base_dist=NormalDistribution(rngs=rngs),
+            solver=solver,
+            ode_kwargs={'rtol': 1e-5, 'atol': 1e-5},
+        )
+
+        n_batch = 10
+        context = create_mock_tokens(jnp.zeros((1, 2, 1)))
+        params = create_mock_tokens(jnp.zeros((n_batch, 2, 1)))
+
+        samples = tfmpe.sample_posterior(
+            context=context,
+            params=params,
+        )
+
+        # Check output is Tokens
+        assert isinstance(samples, type(context))
+
+        # Check shape matches input
+        assert samples.data.shape == params.data.shape
+
+        # Check all values are finite
+        assert jnp.all(jnp.isfinite(samples.data))
+        # Check all values are different
+        assert jnp.all(samples.data[0:1] != samples.data[1:])
+
+        # Verify spy captured correct shapes
+        assert len(call_logs) > 0, "VF was never called"
+        assert call_logs[0]['context_shape'] == (2, 1)
+        assert call_logs[0]['params_shape'] == (2, 1)
 
     def test_sample_posterior_preserves_token_metadata(
         self, tfmpe_identity
@@ -254,7 +313,6 @@ class TestTFMPESampling:
 
         assert samples.data.shape == (n_tokens, batch_size)
         assert jnp.all(jnp.isfinite(samples.data))
-
 
 class TestTFMPELogProb:
     """Test TFMPE log probability computation."""

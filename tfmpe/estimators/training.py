@@ -46,7 +46,7 @@ def cfm_loss(
     Array
         Scalar loss (averaged over batch)
     """
-    sigma_min = 1e-4
+    sigma_min = 0.001
     theta_data = theta.data
 
     # Sample from base distribution
@@ -57,27 +57,32 @@ def cfm_loss(
     time_bc = time[:, None, None]
 
     # Compute flow path interpolation
-    # sigma_t = 1 - (1 - sigma_min) * t
     sigma_t = 1.0 - (1.0 - sigma_min) * time_bc
     theta_t = theta_0 * sigma_t + theta_data * time_bc
-
-    # Set theta.data to interpolated values and evaluate vf
-    theta.data = theta_t
-    v_pred = tfmpe.vf_network(context, theta, time)
 
     # Compute target velocity
     # u_t = (theta - (1 - sigma_min) * theta_t) / (1 - sigma_t)
     numerator = theta_data - (1.0 - sigma_min) * theta_t
-    denominator = 1.0 - sigma_t
+    denominator = 1.0 - (1.0 - sigma_min) * time_bc
     u_target = numerator / denominator
 
-    # MSE loss: compute mean over all dimensions except batch
-    # Returns per-sample losses shape (batch,)
-    per_sample_loss = jnp.mean(
-        jnp.square(v_pred - u_target),
-        axis=tuple(range(1, theta_data.ndim))
+    # Set theta.data to interpolated values and evaluate vf
+    v_pred = tfmpe.vf_network(
+        context,
+        theta.with_data(theta_t),
+        time
     )
-    return per_sample_loss
+
+    # jax.debug.print('theta shape: {}', theta_data.shape)
+    # jax.debug.print('theta: {}', theta_data[0])
+    # jax.debug.print('theta_0: {}', theta_0[0])
+    # jax.debug.print('theta_t: {}', theta_t[0])
+    # jax.debug.print('v_pred: {}', v_pred[0])
+    # jax.debug.print('u_target: {}', u_target[0])
+
+    return jnp.mean(
+        jnp.square(v_pred - u_target)
+    )
 
 
 def fit_fast(
@@ -142,13 +147,12 @@ def fit_fast(
 
         # Compute loss and gradients
         def loss_fn(model):
-            losses = cfm_loss(
+            return cfm_loss(
                 tfmpe=model,
                 theta=batch_params,
                 context=batch_context,
                 time=batch_times,
             )
-            return jnp.mean(losses)
 
         loss, grads = nnx.value_and_grad(loss_fn)(tfmpe_model)
 
@@ -202,13 +206,12 @@ def fit_fast(
         val_size = val_params.data.shape[0]
         val_times = jax.random.uniform(key_times, (val_size,))
 
-        val_losses = cfm_loss(
+        val_loss = cfm_loss(
             tfmpe=tfmpe_model,
             theta=val_params,
             context=val_context,
             time=val_times,
         )
-        val_loss = jnp.mean(val_losses)
 
         return (tfmpe_model, opt_model), (train_loss, val_loss)
 
@@ -415,6 +418,11 @@ def fit_bottom_up(
         sample_ndims=1,
         independence=independence,
     )
+    print('fitting to theta')
+    print(jax.tree.map(lambda leaf: leaf.shape, theta))
+    print(jax.tree.map(lambda leaf: leaf[:5], theta))
+    print(jax.tree.map(lambda leaf: leaf.shape, y))
+    print(jax.tree.map(lambda leaf: leaf[:5], y))
 
     # First fit_fast: p(y|theta) with n=1
     tfmpe.train()
@@ -431,6 +439,8 @@ def fit_bottom_up(
         rng=key_fit,
     )
     train_loss_local, val_loss_local = first_losses
+    print("train_loss_local", train_loss_local)
+    print("val_loss_local", val_loss_local)
 
     # Extract globals and expand to n=n_groups
     theta_global = {k: v for k, v in theta.items() if k in global_names}
@@ -441,6 +451,42 @@ def fit_bottom_up(
         n_groups,
     )
     theta_n = {**theta_global, **theta_local}
+    # context_tokens = Tokens.from_pytree(
+        # theta,
+        # labeller=labeller,
+        # sample_ndims=1,
+        # independence=independence,
+    # )
+
+    # # Create param template for sampling with n=n_groups structure
+    # y_template = jax.tree.map(
+        # lambda leaf: jnp.broadcast_to(
+            # leaf,
+            # (leaf.shape[0], 1) + leaf.shape[2:]
+        # ),
+        # y
+    # )
+    # y_template_tokens = Tokens.from_pytree(
+        # y_template,
+        # labeller=labeller,
+        # sample_ndims=1,
+        # independence=independence,
+    # )
+
+    # # Sample y via tfmpe.sample_posterior (eval mode for inference)
+    # tfmpe.eval()
+    # print('sampling y')
+    # print(jax.tree.map(lambda leaf: leaf.shape, theta))
+    # print(jax.tree.map(lambda leaf: leaf[:5], theta))
+    # y_n = tfmpe.sample_posterior(
+        # context=context_tokens,
+        # params=y_template_tokens,
+    # )
+
+    # print(jax.tree.map(lambda leaf: leaf.shape, y_n.decode()))
+    # print(jax.tree.map(lambda leaf: leaf[:5], y_n.decode()))
+    # assert False
+
     context_tokens = Tokens.from_pytree(
         theta_n,
         labeller=labeller,
@@ -463,12 +509,16 @@ def fit_bottom_up(
         independence=independence,
     )
 
-    # Sample y via tfmpe.sample_posterior (eval mode for inference)
-    tfmpe.eval()
+    print('sampling y_n')
+    print(jax.tree.map(lambda leaf: leaf.shape, theta_n))
+    print(jax.tree.map(lambda leaf: leaf[:1], theta_n))
     y_n = tfmpe.sample_posterior(
         context=context_tokens,
         params=y_template_tokens,
     )
+
+    print(jax.tree.map(lambda leaf: leaf.shape, y_n.decode()))
+    print(jax.tree.map(lambda leaf: leaf[:1], y_n.decode()))
 
     # Train global posterior
     # Create validation tokens for second fit
@@ -505,6 +555,7 @@ def fit_bottom_up(
     # Second fit_fast (back to training mode)
     tfmpe.train()
     rng, key_fit = jax.random.split(rng)
+    print('fit_fast')
     tfmpe, second_losses = fit_fast(
         tfmpe=tfmpe,
         train_params=train_params_tokens,
@@ -517,6 +568,8 @@ def fit_bottom_up(
         rng=key_fit,
     )
     train_loss_global, val_loss_global = second_losses
+    print("train_loss_global", train_loss_global)
+    print("val_loss_global", val_loss_global)
 
     # Append 4-tuple of losses
     all_losses.append((

@@ -42,7 +42,8 @@ def solve_forward_ode(
     """
     def ode_func(t, y_data: Array, args) -> Array:
         params.data = y_data
-        return vf_fn(context, params, t)
+        v = vf_fn(context, params, t)
+        return v
 
     step_controller = diffrax.PIDController(
         rtol=rtol,

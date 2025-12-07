@@ -7,7 +7,9 @@ with both speed-optimized and memory-efficient training loops.
 import diffrax
 import jax
 import jax.numpy as jnp
+import matplotlib.pyplot as plt
 import optax
+import os
 import pytest
 from flax import nnx
 
@@ -129,10 +131,11 @@ class TestE2ETrainingFast:
         train_params, train_context = training_data
         config = TransformerConfig(
             latent_dim=32,
-            n_encoder=2,
-            n_decoder=2,
-            n_heads=2,
-            n_ff=64,
+            n_encoder=1,
+            n_decoder=1,
+            n_heads=1,
+            n_ff=1,
+            label_dim=2
         )
 
         rngs = nnx.Rngs(
@@ -219,6 +222,50 @@ class TestE2ETrainingFast:
 
         # Check TFMPE instance returned
         assert isinstance(trained_tfmpe, TFMPE)
+
+    def test_fit_fast_attains_a_suitably_low_loss(
+        self,
+        tfmpe_instance: TFMPE,
+        training_data: tuple,
+        validation_data: tuple
+    ) -> None:
+        """Test fit_fast() trains without errors.
+
+        Given:
+        - TFMPE instance
+        - Training data (10 samples)
+        - Validation data (3 samples)
+
+        When:
+        - Call fit_fast() for 5 iterations with batch_size=5
+
+        Then:
+        - Training completes without errors
+        - Returned losses have shape (5, 2)
+        - Both train and val losses are finite
+        """
+        train_params, train_context = training_data
+        val_params, val_context = validation_data
+        optimizer = optax.adam(learning_rate=1e-3)
+        opt = nnx.Optimizer(tfmpe_instance, optimizer, wrt=nnx.Param)
+        rng = jax.random.PRNGKey(42)
+        threshold = 1e-1
+
+        _, losses = fit_fast(
+            tfmpe=tfmpe_instance,
+            train_params=train_params,
+            train_context=train_context,
+            val_params=val_params,
+            val_context=val_context,
+            opt=opt,
+            n_iter=1000,
+            batch_size=5,
+            rng=rng,
+        )
+
+        train_losses, val_losses = losses
+        assert train_losses[-1] < threshold
+        assert val_losses[-1] < threshold
 
     def test_fit_fast_is_jittable(
         self, tfmpe_instance: TFMPE, training_data: tuple,
@@ -644,3 +691,312 @@ class TestE2ETrainingMemoryEfficient:
 
         assert isinstance(trained_tfmpe, TFMPE)
 
+
+class TestE2ETrainingHalfNormal:
+    """Test fit_fast() learns simple Gaussian target N(0, 2).
+
+    Tests that TFMPE can learn to transform from base distribution
+    N(0, 1) to target distribution N(0, 2), verifying both the
+    learned vector field and posterior samples.
+    """
+
+    @pytest.fixture(params=[1, 5, 10])
+    def n_dim(self, request):
+        """Parameterize test across different dimensions."""
+        return request.param
+
+    @pytest.fixture
+    def gaussian_training_data(self, n_dim, labeller) -> tuple:
+        """Generate (params, context) for HalfNormal(0, 1) target.
+
+        Token shapes: (n_samples, n_tokens, 1) where n_tokens = n_dim
+        """
+        rng = jax.random.PRNGKey(42)
+        n_samples = 1000  # Sufficient for training
+
+        # Generate params from TARGET distribution N(0, 2)
+        # Shape: (n_samples, n_dim, 1) where n_dim tokens, dim=1
+        rng, key = jax.random.split(rng)
+        params_data = jnp.abs(jax.random.normal(key, (n_samples, n_dim, 1)))
+
+        # Generate independent context from N(0, 1)
+        # Shape: (n_samples, 1, 1) where 1 token, dim=1
+        rng, key = jax.random.split(rng)
+        context_data = jax.random.normal(key, (n_samples, 1, 1))
+
+        # Convert to Tokens
+        params_tokens = Tokens.from_pytree(
+            {'y': params_data},
+            sample_ndims=1,
+            labeller=labeller
+        )
+        context_tokens = Tokens.from_pytree(
+            {'c': context_data},
+            sample_ndims=1,
+            labeller=labeller
+        )
+
+        return params_tokens, context_tokens
+
+    @pytest.fixture
+    def labeller(self) -> Labeller:
+        return Labeller.for_keys(['y', 'c'])
+
+    @pytest.fixture
+    def gaussian_validation_data(self, n_dim, labeller) -> tuple:
+        """Generate validation data for HalfNormal(0, 1) target."""
+        rng = jax.random.PRNGKey(100)
+        n_samples = 20  # Fewer samples for validation
+
+        # Generate params from TARGET distribution HalfNormal(0, 1)
+        rng, key = jax.random.split(rng)
+        params_data = jnp.abs(jax.random.normal(key, (n_samples, n_dim, 1)))
+
+        # Generate independent context from N(0, 1)
+        rng, key = jax.random.split(rng)
+        context_data = jax.random.normal(key, (n_samples, 1, 1))
+
+        # Convert to Tokens
+        params_tokens = Tokens.from_pytree(
+            {'y': params_data},
+            sample_ndims=1,
+            labeller=labeller
+        )
+        context_tokens = Tokens.from_pytree(
+            {'c': context_data},
+            sample_ndims=1,
+            labeller=labeller
+        )
+
+        return params_tokens, context_tokens
+
+    @pytest.fixture
+    def gaussian_tfmpe_instance(
+        self,
+        gaussian_training_data
+    ) -> TFMPE:
+        """TFMPE instance for Gaussian learning."""
+        train_params, _ = gaussian_training_data
+
+        config = TransformerConfig(
+            latent_dim=32,
+            n_encoder=1,
+            n_decoder=1,
+            n_heads=1,
+            n_ff=1,  # Number of feed forward layers
+            label_dim=2
+        )
+
+        rngs = nnx.Rngs(
+            params=jax.random.PRNGKey(0),
+            dropout=jax.random.PRNGKey(1),
+        )
+
+        transformer = Transformer(
+            config=config,
+            tokens=train_params,
+            rngs=rngs,
+        )
+
+        base_dist = NormalDistribution(rngs=rngs)
+
+        return TFMPE(
+            vf_network=transformer,
+            base_dist=base_dist,
+            solver=diffrax.Dopri5(),
+            ode_kwargs={'rtol': 1e-5, 'atol': 1e-5},
+        )
+
+    def test_learns_sensible_vector_field(
+        self,
+        n_dim,
+        gaussian_tfmpe_instance,
+        gaussian_training_data,
+        gaussian_validation_data,
+        labeller
+    ):
+        """Verify learned VF approximates f(x) = x * log(2).
+
+        Given:
+        - TFMPE instance
+        - Training data from HalfNormal(0, 1)
+        - Validation data
+
+        When:
+        - Train with fit_fast for 1000 iterations
+
+        Then:
+        - Learned vector field is positive for negative samples
+        """
+        train_params, train_context = gaussian_training_data
+        val_params, val_context = gaussian_validation_data
+
+        # Train the model
+        optimizer = optax.adam(learning_rate=1e-3)
+        opt = nnx.Optimizer(
+            gaussian_tfmpe_instance, optimizer, wrt=nnx.Param
+        )
+        rng = jax.random.PRNGKey(42)
+
+        trained_tfmpe, losses = fit_fast(
+            tfmpe=gaussian_tfmpe_instance,
+            train_params=train_params,
+            train_context=train_context,
+            val_params=val_params,
+            val_context=val_context,
+            opt=opt,
+            n_iter=1000,
+            batch_size=10,
+            rng=rng,
+        )
+
+        # Verify training succeeded
+        assert isinstance(trained_tfmpe, TFMPE)
+        train_losses, val_losses = losses
+        assert jnp.all(jnp.isfinite(train_losses))
+        assert jnp.all(jnp.isfinite(val_losses))
+
+        # Create test points at multiple values
+        # Shape: (n_test_points, n_dim, 1)
+        test_values = jnp.array([-2.0, -1.0, 0.0, 1.0, 2.0])
+        n_test = len(test_values)
+
+        # Broadcast: (n_test, n_dim, 1)
+        params_data = jnp.broadcast_to(
+            test_values[:, None, None],
+            (n_test, n_dim, 1)
+        )
+
+        # Create batched params tokens
+        params = Tokens.from_pytree(
+            {'y': params_data},
+            sample_ndims=1,
+            labeller=labeller
+        )
+
+        # Create batched dummy context (n_test, 1, 1)
+        context = Tokens.from_pytree(
+            {'c': jnp.zeros((1, 1, 1))},
+            sample_ndims=1,
+            labeller=labeller
+        )
+
+        # Test VF at multiple time points (should be time-independent)
+        test_times = jnp.array([0.0, 0.25, 0.5, 0.75, 1.0])
+
+        for time_point in test_times:
+            # Vectorized VF evaluation using vmap
+            velocities = trained_tfmpe.vf_network(
+                context, params, time_point
+            )
+            # velocities shape: (n_test, n_dim, 1)
+            assert jnp.all(velocities[:, 2] > 0), 'negative x has positive vector'
+
+    def test_posterior_samples_are_positive(
+        self,
+        n_dim,
+        gaussian_tfmpe_instance,
+        gaussian_training_data,
+        gaussian_validation_data,
+        labeller
+    ):
+        """Verify samples from posterior have mean≈0, std≈2.
+
+        Given:
+        - Trained TFMPE instance
+        - fit_fast training for 1000 iterations
+
+        When:
+        - Sample 1000 times from posterior
+
+        Then:
+        - Most samples are positive
+        """
+        train_params, train_context = gaussian_training_data
+        val_params, val_context = gaussian_validation_data
+
+        # Train the model
+        optimizer = optax.adam(learning_rate=1e-3)
+        opt = nnx.Optimizer(
+            gaussian_tfmpe_instance, optimizer, wrt=nnx.Param
+        )
+        rng = jax.random.PRNGKey(42)
+
+        trained_tfmpe, losses = fit_fast(
+            tfmpe=gaussian_tfmpe_instance,
+            train_params=train_params,
+            train_context=train_context,
+            val_params=val_params,
+            val_context=val_context,
+            opt=opt,
+            n_iter=1000,
+            batch_size=100,
+            rng=rng,
+        )
+
+        # Verify training succeeded
+        assert isinstance(trained_tfmpe, TFMPE)
+
+        # Create batched context and params for vectorized sampling
+        n_samples = 10000
+
+        # Context: (n_samples, 1, 1)
+        context = Tokens.from_pytree(
+            {'c': jnp.zeros((1, 1, 1))},
+            sample_ndims=1,
+            labeller=labeller
+        )
+
+        # Params template: (n_samples, n_dim, 1)
+        params_template = Tokens.from_pytree(
+            {'y': jnp.zeros((n_samples, n_dim, 1))},
+            sample_ndims=1,
+            labeller=labeller
+        )
+
+        # Vmap over samples
+        all_samples = trained_tfmpe.sample_posterior(
+            context,
+            params_template
+        )
+        # all_samples.data shape: (1000, n_dim, 1)
+
+        # Compute statistics across all dimensions
+        samples_array = all_samples.data
+
+        # Flatten samples for histogram
+        samples_flat = samples_array.flatten()
+
+        # Create histogram plot
+        plt.figure(figsize=(10, 6))
+        plt.hist(
+            samples_flat,
+            bins=50,
+            density=True,
+            alpha=0.7,
+            label='Posterior Samples'
+        )
+
+        # Overlay true HalfNormal(0,1) PDF
+        x = jnp.linspace(0, 5, 1000)
+        true_pdf = 2 * (1 / jnp.sqrt(2 * jnp.pi)) * jnp.exp(-x**2 / 2)
+        plt.plot(x, true_pdf, 'r-', linewidth=2, label='True HalfNormal(0,1)')
+
+        # Add labels and styling
+        plt.xlabel('Value')
+        plt.ylabel('Density')
+        plt.title(
+            f'Posterior Samples vs True HalfNormal(0,1) (n_dim={n_dim})'
+        )
+        plt.legend()
+        plt.grid(True, alpha=0.3)
+
+        # Save plot
+        os.makedirs('test_plots', exist_ok=True)
+        plt.savefig(f'test_plots/posterior_samples_histogram_dim_{n_dim}.png')
+        plt.close()
+
+        threshold = .05
+        assert jnp.sum(samples_array < 0 , axis=0) < n_samples * threshold, (
+            "Too many negative samples"
+        )

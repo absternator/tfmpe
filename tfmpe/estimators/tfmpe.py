@@ -234,20 +234,43 @@ class TFMPE(nnx.Module):
         Tokens
             Posterior samples with same structure metadata as params
         """
+        print('pre vmap label shape: ', params.labels.shape)
         # Sample from base distribution into params.data
-        params.data = self.base_dist.sample(params.data.shape)
-
-        # Solve forward ODE using ODE helper
-        params = solve_forward_ode(
-            vf_fn=_make_stateless(self.vf_network),
-            context=context,
-            params=params,
-            solver=self.solver,
-            rtol=self.ode_kwargs["rtol"],
-            atol=self.ode_kwargs["atol"],
+        source_samples = params.with_data(
+            self.base_dist.sample(params.data.shape)
         )
 
-        return params
+        vf_fn = _make_stateless(self.vf_network)
+
+        def solve_params(param):
+            # Solve forward ODE using ODE helper
+            jax.debug.print("p shape: {}", param.data.shape)
+            jax.debug.print("p shape: {}", param.labels.shape)
+            param = param.with_data(param.data[None,...])
+            param.labels = param.labels[None,...]
+            return solve_forward_ode(
+                vf_fn=vf_fn,
+                context=context,
+                params=param,
+                solver=self.solver,
+                rtol=self.ode_kwargs["rtol"],
+                atol=self.ode_kwargs["atol"],
+            )
+
+        axes = Tokens(
+            data=0,
+            labels=None if source_samples.labels.ndim == 1 else 0,
+            padding_mask=None,
+            functional_inputs=None,
+            self_attention_mask=source_samples.self_attention_mask,
+            slices=source_samples.slices,
+            labeller=source_samples.labeller,
+            independence=source_samples.independence
+        )
+        return jax.vmap(
+            solve_params,
+            in_axes=[axes]
+        )(source_samples)
 
     def log_prob_posterior_samples(
         self,

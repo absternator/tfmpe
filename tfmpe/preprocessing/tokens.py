@@ -60,6 +60,18 @@ class Tokens:
     labeller: Labeller
     independence: Optional[Independence] = None
 
+    def with_data(self, data: Array):
+        return Tokens(
+            data=data,
+            labels=self.labels,
+            self_attention_mask=self.self_attention_mask,
+            padding_mask=self.padding_mask,
+            functional_inputs=self.functional_inputs,
+            slices=self.slices,
+            labeller=self.labeller,
+            independence=self.independence
+        )
+
     @property
     def sample_shape(self) -> Tuple[int, ...]:
         """

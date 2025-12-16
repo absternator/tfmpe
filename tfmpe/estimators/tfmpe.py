@@ -234,7 +234,6 @@ class TFMPE(nnx.Module):
         Tokens
             Posterior samples with same structure metadata as params
         """
-        print('pre vmap label shape: ', params.labels.shape)
         # Sample from base distribution into params.data
         source_samples = params.with_data(
             self.base_dist.sample(params.data.shape)
@@ -256,8 +255,6 @@ class TFMPE(nnx.Module):
         if context.data.shape[0] > 1:
             def solve_params_with_context(context, param):
                 # Solve forward ODE using ODE helper
-                jax.debug.print("p shape: {}", param.data.shape)
-                jax.debug.print("p shape: {}", param.labels.shape)
                 param = param.with_data(param.data[None,...])
                 param.labels = param.labels[None,...]
                 context = context.with_data(context.data[None,...])
@@ -293,11 +290,9 @@ class TFMPE(nnx.Module):
 
         def solve_params(param):
             # Solve forward ODE using ODE helper
-            jax.debug.print("p shape: {}", param.data.shape)
-            jax.debug.print("p shape: {}", param.labels.shape)
             param = param.with_data(param.data[None,...])
             param.labels = param.labels[None,...]
-            return solve_forward_ode(
+            output_tokens = solve_forward_ode(
                 vf_fn=vf_fn,
                 context=context,
                 params=param,
@@ -305,6 +300,12 @@ class TFMPE(nnx.Module):
                 rtol=self.ode_kwargs["rtol"],
                 atol=self.ode_kwargs["atol"],
             )
+            output_tokens = output_tokens.with_data(
+                output_tokens.data[0]
+            )
+            output_tokens.labels = output_tokens.labels[0]
+            return output_tokens
+
 
         return jax.vmap(
             solve_params,

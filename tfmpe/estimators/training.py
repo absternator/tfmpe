@@ -77,6 +77,7 @@ def cfm_loss(
     # jax.debug.print('theta: {}', theta_data[0])
     # jax.debug.print('theta_0: {}', theta_0[0])
     # jax.debug.print('theta_t: {}', theta_t[0])
+    # jax.debug.print('t: {}', time[0])
     # jax.debug.print('v_pred: {}', v_pred[0])
     # jax.debug.print('u_target: {}', u_target[0])
 

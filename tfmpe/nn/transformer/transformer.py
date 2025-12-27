@@ -133,7 +133,6 @@ class Transformer(nnx.Module):
         x = self.embedding(tokens)
 
         # Apply encoder blocks sequentially via scan
-        @nnx.split_rngs(splits=self.config.n_encoder)
         @nnx.scan(in_axes=(nnx.Carry, 0), out_axes=nnx.Carry)
         def forward(
             x: Array,
@@ -185,7 +184,6 @@ class Transformer(nnx.Module):
         x = self.embedding(tokens)
 
         # Apply encoder blocks to parameter tokens
-        @nnx.split_rngs(splits=self.config.n_encoder)
         @nnx.scan(in_axes=(nnx.Carry, 0), out_axes=nnx.Carry)
         def encoder_forward(
             x: Array,
@@ -202,7 +200,6 @@ class Transformer(nnx.Module):
         x = encoder_forward(x, self.encoder_blocks)
 
         # Apply decoder blocks with cross-attention to context
-        @nnx.split_rngs(splits=self.config.n_decoder)
         @nnx.scan(in_axes=(nnx.Carry, 0), out_axes=nnx.Carry)
         def decoder_forward(
             x: Array,

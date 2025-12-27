@@ -158,7 +158,7 @@ def fit_fast(
         loss, grads = nnx.value_and_grad(loss_fn)(tfmpe_model)
 
         # Update optimizer (updates model in-place)
-        opt_model.update(grads)
+        opt_model.update(tfmpe_model, grads)
 
         return (tfmpe_model, opt_model), loss
 

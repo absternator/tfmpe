@@ -109,7 +109,6 @@ class MLP(nnx.Module):
             return FFLayer(dim, dropout, activation, rngs=rngs)
 
         self.layers = create_layer(rngs)
-        self.n_layers = n_ff
 
     def __call__(self, x: Array) -> Array:
         """Apply MLP transformation.
@@ -128,7 +127,6 @@ class MLP(nnx.Module):
             Output array of shape (..., latent_dim)
         """
 
-        @nnx.split_rngs(splits=self.n_layers)
         @nnx.scan(in_axes=(nnx.Carry, 0), out_axes=nnx.Carry)
         def forward(
             x: Array,

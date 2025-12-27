@@ -223,6 +223,7 @@ class TestE2ETrainingFast:
         # Check TFMPE instance returned
         assert isinstance(trained_tfmpe, TFMPE)
 
+    @pytest.mark.slow
     def test_fit_fast_attains_a_suitably_low_loss(
         self,
         tfmpe_instance: TFMPE,
@@ -465,6 +466,7 @@ class TestE2ETrainingBottomUp:
             solver=diffrax.Dopri5(),
         )
 
+    @pytest.mark.slow
     def test_fit_bottom_up_trains_successfully(
         self, tfmpe_instance: TFMPE, prior_fn, simulator_fn,
         local_fn,
@@ -813,6 +815,7 @@ class TestE2ETrainingHalfNormal:
             ode_kwargs={'rtol': 1e-5, 'atol': 1e-5},
         )
 
+    @pytest.mark.slow
     def test_posterior_samples_are_positive(
         self,
         n_dim,

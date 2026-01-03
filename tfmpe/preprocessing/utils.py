@@ -150,6 +150,7 @@ class Independence:
         to obs[i] but not obs[j] for j != i.
     """
     local: List[str] = field(default_factory=list)
+    local_grouped: List[Tuple[str,int]] = field(default_factory=list)
     cross: List[Tuple[str, str]] = field(default_factory=list)
     cross_local: List[Tuple[str, str, Optional[Tuple[int, int]]]] = (
         field(default_factory=list)
@@ -163,7 +164,7 @@ class Independence:
         >>> if independence:
         ...     apply_masking()
         """
-        return bool(self.local or self.cross or self.cross_local)
+        return bool(self.local or self.local_grouped or self.cross or self.cross_local)
 
 
 class SliceInfo(NamedTuple):

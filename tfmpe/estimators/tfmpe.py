@@ -245,7 +245,7 @@ class TFMPE(nnx.Module):
             data=0,
             labels=None if source_samples.labels.ndim == 1 else 0,
             padding_mask=None,
-            functional_inputs=None,
+            functional_inputs=None if source_samples.functional_inputs is None else 0,
             self_attention_mask=source_samples.self_attention_mask,
             slices=source_samples.slices,
             labeller=source_samples.labeller,
@@ -257,8 +257,12 @@ class TFMPE(nnx.Module):
                 # Solve forward ODE using ODE helper
                 param = param.with_data(param.data[None,...])
                 param.labels = param.labels[None,...]
+                if param.functional_inputs is not None:
+                    param.functional_inputs = param.functional_inputs[None,...]
                 context = context.with_data(context.data[None,...])
                 context.labels = context.labels[None,...]
+                if context.functional_inputs is not None:
+                    context.functional_inputs = context.functional_inputs[None,...]
                 output_tokens = solve_forward_ode(
                     vf_fn=vf_fn,
                     context=context,
@@ -271,13 +275,15 @@ class TFMPE(nnx.Module):
                     output_tokens.data[0]
                 )
                 output_tokens.labels = output_tokens.labels[0]
+                if output_tokens.functional_inputs is not None:
+                    output_tokens.functional_inputs = output_tokens.functional_inputs[0]
                 return output_tokens
 
             context_axes = Tokens(
                 data=0,
                 labels=None if context.labels.ndim == 1 else 0,
                 padding_mask=None,
-                functional_inputs=None,
+                functional_inputs=None if context.functional_inputs is None else 0,
                 self_attention_mask=context.self_attention_mask,
                 slices=context.slices,
                 labeller=context.labeller,
@@ -292,6 +298,8 @@ class TFMPE(nnx.Module):
             # Solve forward ODE using ODE helper
             param = param.with_data(param.data[None,...])
             param.labels = param.labels[None,...]
+            if param.functional_inputs is not None:
+                param.functional_inputs = param.functional_inputs[None,...]
             output_tokens = solve_forward_ode(
                 vf_fn=vf_fn,
                 context=context,
@@ -304,6 +312,8 @@ class TFMPE(nnx.Module):
                 output_tokens.data[0]
             )
             output_tokens.labels = output_tokens.labels[0]
+            if output_tokens.functional_inputs is not None:
+                output_tokens.functional_inputs = output_tokens.functional_inputs[0]
             return output_tokens
 
 

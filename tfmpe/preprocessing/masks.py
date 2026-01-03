@@ -228,6 +228,23 @@ def build_self_attention_mask(
             sz = prod(block_slices[key].event_shape)
             mask_np[off:off+sz, off:off+sz] = 0
 
+    # Apply local grouped independence (zero out only between groups)
+    for spec in independence.local_grouped:
+        key, dim = spec
+        if key in block_slices:
+            # zero out subblock
+            off = block_slices[key].offset
+            sz = prod(block_slices[key].event_shape)
+            shape = block_slices[key].event_shape
+            mask_np[off:off+sz, off:off+sz] = 0
+
+            # Get flat indices for each slice along the grouping dimension
+            idx = _event_indices(shape, dim)
+
+            # Allow attention within each group
+            for i in idx:
+                mask_np[np.ix_(off+i, off+i)] = 1
+
     # Apply cross_local independence
     for spec in independence.cross_local:
         blockA, blockB, idx_map = spec

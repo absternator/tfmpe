@@ -73,14 +73,6 @@ def cfm_loss(
         time
     )
 
-    # jax.debug.print('theta shape: {}', theta_data.shape)
-    # jax.debug.print('theta: {}', theta_data[0])
-    # jax.debug.print('theta_0: {}', theta_0[0])
-    # jax.debug.print('theta_t: {}', theta_t[0])
-    # jax.debug.print('t: {}', time[0])
-    # jax.debug.print('v_pred: {}', v_pred[0])
-    # jax.debug.print('u_target: {}', u_target[0])
-
     return jnp.mean(
         jnp.square(v_pred - u_target)
     )
@@ -668,12 +660,12 @@ def fit_directly(
     # Sample theta_local from prior with n=1
     theta, theta_f_in = prior_fn(
         key_prior,
-        n=1,
+        n=n_groups,
         n_samples=n_samples_per_round,
     )
 
     # Simulate observations
-    y, y_f_in = simulator_fn(key_sim, theta, n=1)
+    y, y_f_in = simulator_fn(key_sim, theta, n=n_groups)
 
     # Create training tokens with global labeller
     train_context_tokens = Tokens.from_pytree(
@@ -696,10 +688,10 @@ def fit_directly(
     rng, key_val_sim = jax.random.split(rng)
     val_theta, val_theta_f_in = prior_fn(
         key_val_prior,
-        n=1,
+        n=n_groups,
         n_samples=n_val_samples,
     )
-    val_y, val_y_f_in = simulator_fn(key_val_sim, val_theta, n=1)
+    val_y, val_y_f_in = simulator_fn(key_val_sim, val_theta, n=n_groups)
     val_params_tokens = Tokens.from_pytree(
         val_theta,
         labeller=labeller,
@@ -715,7 +707,7 @@ def fit_directly(
         functional_inputs=val_y_f_in
     )
 
-    # First fit_fast: p(theta|y) with n=1
+    # First fit_fast: p(theta|y) with n=n_groups
     tfmpe.train()
     rng, key_fit = jax.random.split(rng)
     tfmpe, first_losses = fit_fast(

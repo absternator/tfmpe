@@ -28,6 +28,8 @@ class TransformerConfig:
         Number of sequential feedforward layers in MLP blocks
     label_dim : int
         Dimension for label embeddings
+    label_dim : int
+        Dimension for positional embeddings
     index_out_dim : int
         Output dimension for index embeddings
     dropout : float
@@ -48,6 +50,7 @@ class TransformerConfig:
     n_ff: int = 2
     label_dim: int = 32
     index_out_dim: int = 64
+    pos_dim: int = 8
     dropout: float = 0.1
     activation: Callable = field(default_factory=lambda: nnx.relu)
 

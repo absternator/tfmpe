@@ -4,6 +4,7 @@ from jax import numpy as jnp
 from jax import random
 from flax import nnx
 from jaxtyping import Array
+from math import prod
 
 from ...preprocessing.tokens import Tokens
 
@@ -24,7 +25,7 @@ class GaussianFourierEmbedding(nnx.Module):
         self,
         in_dim: int,
         out_dim: int,
-        rngs: Array,
+        rngs: nnx.Rngs,
     ) -> None:
         """Initialize Gaussian Fourier embedding.
 
@@ -39,7 +40,7 @@ class GaussianFourierEmbedding(nnx.Module):
         """
         b_dim = out_dim // 2
         self.b = nnx.Param(
-            random.normal(rngs, (in_dim, b_dim))
+            random.normal(rngs.params(), (in_dim, b_dim))
         )
 
     def __call__(self, inputs: Array) -> Array:
@@ -86,6 +87,7 @@ class Embedding(nnx.Module):
         value_dim: int,
         n_labels: int,
         label_dim: int,
+        pos_dim: int,
         latent_dim: int,
         rngs: nnx.Rngs,
         functional_inputs_dim: int = 0,
@@ -116,8 +118,10 @@ class Embedding(nnx.Module):
         )
         self.functional_inputs_dim = functional_inputs_dim
 
-        # Input dimension: value + label + time + functional_inputs
-        in_dim = value_dim + label_dim + 1 + functional_inputs_dim
+        self.pos_emb = GaussianFourierEmbedding(1, pos_dim, rngs)
+
+        # Input dimension: value + label + pos + time + functional_inputs
+        in_dim = value_dim + label_dim + pos_dim + 1 + functional_inputs_dim
 
         self.linear = nnx.Linear(
             in_dim,
@@ -128,6 +132,7 @@ class Embedding(nnx.Module):
     def __call__(
         self,
         tokens: Tokens,
+        time: Array
     ) -> Array:
         """Embed token data.
 
@@ -161,19 +166,29 @@ class Embedding(nnx.Module):
             sample_shape + (n_tokens,) + (labels_emb.shape[-1],)
         )
 
-        # Create time (zeros for now)
-        time = jnp.zeros(sample_shape)
-        time_expanded = jnp.reshape(
-            time,
-            sample_shape + (1, 1)
-        )
         time_expanded = jnp.broadcast_to(
-            time_expanded,
+            jnp.atleast_1d(time)[:, None, None],
             sample_shape + (n_tokens, 1),
         )
 
+        # Compute and embed positions
+        pos = jnp.concatenate([
+            jnp.arange(prod(s.event_shape))
+            for s in tokens.slices.values()
+        ])
+        pos_expanded = jnp.broadcast_to(
+            pos[None, :, None],
+            sample_shape + (n_tokens, 1)
+        )
+        pos_emb = self.pos_emb(pos_expanded)
+
         # Build concatenation
-        parts = [values, labels_emb, time_expanded]
+        parts = [
+            values,
+            labels_emb,
+            pos_emb,
+            time_expanded
+        ]
 
         if functional_inputs is not None:
             parts.append(functional_inputs)

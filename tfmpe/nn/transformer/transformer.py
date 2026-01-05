@@ -76,6 +76,7 @@ class Transformer(nnx.Module):
             value_dim=self.value_dim,
             n_labels=n_labels,
             label_dim=config.label_dim,
+            pos_dim=config.pos_dim,
             latent_dim=config.latent_dim,
             rngs=rngs,
             functional_inputs_dim=functional_inputs_dim,
@@ -130,7 +131,7 @@ class Transformer(nnx.Module):
             latent_dim)
         """
         # Embed tokens
-        x = self.embedding(tokens)
+        x = self.embedding(tokens, time)
 
         # Apply encoder blocks sequentially via scan
         @nnx.split_rngs(splits=self.config.n_encoder)
@@ -182,7 +183,7 @@ class Transformer(nnx.Module):
             Output vectors, shape (*sample_shape, n_tokens, value_dim)
         """
         # Embed tokens
-        x = self.embedding(tokens)
+        x = self.embedding(tokens, time)
 
         # Apply encoder blocks to parameter tokens
         @nnx.split_rngs(splits=self.config.n_encoder)

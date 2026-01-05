@@ -4,6 +4,7 @@ Provides speed-optimized and memory-efficient training implementations.
 """
 
 from typing import Callable, Dict, List, Tuple
+from math import prod
 
 import jax
 import jax.numpy as jnp
@@ -417,10 +418,6 @@ def fit_bottom_up(
     )
     print('fitting to theta')
 
-    print('params_f_in')
-    print(train_params_tokens.functional_inputs[:1])
-    print('context_f_in')
-    print(train_context_tokens.functional_inputs[:1])
     # First fit_fast: p(y|theta) with n=1
     tfmpe.train()
     rng, key_fit = jax.random.split(rng)
@@ -441,29 +438,54 @@ def fit_bottom_up(
 
     # Extract globals and expand to n=n_groups
     theta_global = {k: v for k, v in theta.items() if k in global_names}
-    theta_global_f_in = {k: v for k, v in theta_f_in.items() if k in global_names}
     rng, key_local = jax.random.split(rng)
     theta_local, theta_local_f_in = local_fn(
         key_local,
         theta_global,
         n_groups,
     )
-    theta_n = {**theta_global, **theta_local}
-    theta_n_f_in = {**theta_global_f_in, **theta_local_f_in}
+    single_theta_local = jax.tree.map(
+        lambda leaf: leaf.reshape(
+            (prod(leaf.shape[:2]), 1) + leaf.shape[2:]
+        ), # (n_samples, n_groups, n_events, n_batch) -> (n_samples * n_groups, 1, n_events, n_batch)
+        theta_local
+    )
+    single_theta_local_f_in = jax.tree.map(
+        lambda leaf: leaf.reshape(
+            (prod(leaf.shape[:2]), 1) + leaf.shape[2:]
+        ), # (n_samples, n_groups, n_events, n_batch) -> (n_samples * n_groups, 1, n_events, n_batch)
+        theta_local_f_in
+    )
+    single_theta_global = jax.tree.map(
+        lambda leaf: jnp.repeat(leaf, n_groups, 0), # (n_samples, n_events, n_batch) -> (n_samples * n_groups, n_events, n_batch)
+        theta_global
+    )
+
+    if theta_f_in is not None:
+        theta_global_f_in = {k: v for k, v in theta_f_in.items() if k in global_names}
+        single_theta_global_f_in = jax.tree.map(
+            lambda leaf: jnp.repeat(leaf, n_groups, 0), # (n_samples, n_events, n_batch) -> (n_samples * n_groups, n_events, n_batch)
+            theta_global_f_in
+        )
+        single_theta_n_f_in = {**single_theta_global_f_in, **single_theta_local_f_in}
+    else:
+        theta_global_f_in = None
+        single_theta_n_f_in = None
+
+    single_theta_n = {**single_theta_global, **single_theta_local}
 
     context_tokens = Tokens.from_pytree(
-        theta_n,
+        single_theta_n,
         labeller=labeller,
         sample_ndims=1,
         independence=independence,
-        functional_inputs=theta_n_f_in
+        functional_inputs=single_theta_n_f_in
     )
 
     # Create param template for sampling with n=n_groups structure
     y_template = jax.tree.map(
-        lambda leaf: jnp.broadcast_to(
-            leaf,
-            (leaf.shape[0], n_groups) + leaf.shape[2:]
+        lambda leaf: jnp.zeros(
+            (leaf.shape[0] * n_groups, 1) + leaf.shape[2:]
         ),
         y
     )
@@ -472,22 +494,50 @@ def fit_bottom_up(
         labeller=labeller,
         sample_ndims=1,
         independence=independence,
-        functional_inputs=jax.tree.map(
-            lambda f_in, y: jnp.broadcast_to(f_in, y.shape),
-            y_f_in,
-            y_template
-        )
+        functional_inputs=y_f_in
     )
 
     print('sampling y_n')
-    print('params_f_in')
-    print(context_tokens.functional_inputs[:1])
-    print('context_f_in')
-    print(y_template_tokens.functional_inputs[:1])
 
     y_n = tfmpe.sample_posterior(
         context=context_tokens,
         params=y_template_tokens,
+    )
+
+    # Create training tokens for second fit
+    theta_n = {**theta_global, **theta_local}
+    if theta_global_f_in is not None:
+        theta_n_f_in = {**theta_global_f_in, **theta_local_f_in}
+    else:
+        theta_n_f_in = None
+    train_params_tokens = Tokens.from_pytree(
+        theta_n,
+        labeller=labeller,
+        sample_ndims=1,
+        independence=independence,
+        functional_inputs=theta_n_f_in
+    )
+    y_n_reshaped = jax.tree.map(
+        lambda leaf: leaf.reshape(
+            (leaf.shape[0] // n_groups, n_groups) + leaf.shape[2:]
+        ),
+        y_n.decode()
+    )
+    if y_f_in is not None:
+        y_n_f_in = jax.tree.map(
+            lambda f_in, y: jnp.broadcast_to(f_in, y.shape),
+            y_f_in,
+            y_n_reshaped
+        )
+    else:
+        y_n_f_in = None
+
+    train_context_tokens = Tokens.from_pytree(
+        y_n_reshaped,
+        labeller=labeller,
+        sample_ndims=1,
+        independence=independence,
+        functional_inputs=y_n_f_in
     )
 
     # Train global posterior
@@ -520,18 +570,10 @@ def fit_bottom_up(
         functional_inputs=val_y_f_in
     )
 
-    # Create training tokens for second fit
-    train_params_tokens = context_tokens
-    train_context_tokens = y_n
-
     # Second fit_fast (back to training mode)
     tfmpe.train()
     rng, key_fit = jax.random.split(rng)
     print('fit_fast')
-    print('params_f_in')
-    print(train_params_tokens.functional_inputs[:1])
-    print('context_f_in')
-    print(train_context_tokens.functional_inputs[:1])
     tfmpe, second_losses = fit_fast(
         tfmpe=tfmpe,
         train_params=train_params_tokens,

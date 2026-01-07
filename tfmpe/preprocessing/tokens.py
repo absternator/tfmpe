@@ -5,18 +5,18 @@ masking, functional inputs, and metadata into a single coherent interface.
 """
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union, Callable
+from math import prod
 
 import jax.numpy as jnp
 from jax.tree_util import register_pytree_node_class
 from jaxtyping import Array
 
 from .flatten import flatten_pytree
-from .utils import Independence, SliceInfo, Labeller
+from .utils import Independence, Labeller
 from .functional_inputs import flatten_functional_inputs
 from .masks import build_self_attention_mask
-from .reconstruct import decode_pytree, decode_pytree_keys
-
+from .reconstruct import decode_pytree
 
 @register_pytree_node_class
 @dataclass
@@ -42,35 +42,15 @@ class Tokens:
     functional_inputs : Optional[Array]
         Functional inputs for tokens, shape (*sample_shape,
         n_total_tokens, max_batch_size)
-    slices : Dict[str, SliceInfo]
-        Metadata per key mapping name to SliceInfo
-    labeller : Labeller
-        Labeller instance for generating labels for token keys
-    independence : Independence
-        Independence specification controlling attention patterns between
-        tokens. See Independence class for details.
     """
 
     data: Array
     labels: Array
+    position: Array
+    condition: Array
     self_attention_mask: Array
     padding_mask: Optional[Array]
     functional_inputs: Optional[Array]
-    slices: Dict[str, SliceInfo]
-    labeller: Labeller
-    independence: Optional[Independence] = None
-
-    def with_data(self, data: Array):
-        return Tokens(
-            data=data,
-            labels=self.labels,
-            self_attention_mask=self.self_attention_mask,
-            padding_mask=self.padding_mask,
-            functional_inputs=self.functional_inputs,
-            slices=self.slices,
-            labeller=self.labeller,
-            independence=self.independence
-        )
 
     @property
     def sample_shape(self) -> Tuple[int, ...]:
@@ -85,28 +65,18 @@ class Tokens:
         sample_ndims = len(self.data.shape) - 2  # Remove event and batch
         return self.data.shape[:sample_ndims]
 
-    @property
-    def key_order(self) -> List[str]:
-        """
-        Get ordered list of keys from slices.
-
-        Returns
-        -------
-        List[str]
-            Ordered list of key names (matches slice offset order)
-        """
-        return list(self.slices.keys())
-
     @classmethod
     def from_pytree(
         cls,
         data: Dict[str, Array],
+        condition: List[str],
         labeller: Optional[Labeller] = None,
         independence: Optional[Independence] = None,
         functional_inputs: Optional[Dict[str, Array]] = None,
         sample_ndims: int = 1,
         batch_ndims: Optional[Dict[str, int]] = None,
-    ) -> 'Tokens':
+        return_decoder: Optional[bool] = False
+    ) -> Union['Tokens', Tuple['Tokens', Callable]]:
         """
         Create Tokens from structured PyTree.
 
@@ -114,9 +84,11 @@ class Tokens:
 
         Parameters
         ----------
-        data : Dict[str, Array]
-            Dictionary of parameter arrays. Each array should have shape
+        data: Dict[str, Array]
+            Dictionary of model variable samples. Each array should have shape
             (*sample_dims, *event_dims, *batch_dims).
+        condition: List[str]
+            List of keys which correspond to conditioning variables
         labeller : Optional[Labeller], optional
             Labeller instance for generating consistent labels across tokens.
             If None, creates a default labeller with sequential indices.
@@ -130,11 +102,13 @@ class Tokens:
         batch_ndims : Optional[Dict[str, int]], optional
             Number of trailing batch dimensions for each key.
             If None, defaults to 1 for all keys.
+        return_decoder: Optional[bool], optional
+            Whether to return a decoding function
 
         Returns
         -------
-        Tokens
-            Unified token object with all data and metadata
+        Tokens, optional Callable[Tokens,Tuple[Dict[str,Array],Dict[str,Array]]
+            Token object and optional decoding function
         """
         # Default batch_ndims to 1 for all keys
         if batch_ndims is None:
@@ -186,72 +160,43 @@ class Tokens:
                 slices,
                 sample_ndims=sample_ndims
             )
+            
+        position = jnp.concatenate([
+            jnp.arange(prod(s.event_shape))
+            for s in slices.values()
+        ])
 
-        return cls(
+        condition_values = jnp.concatenate([
+            jnp.full(
+                (prod(v.event_shape),),
+                int(k in condition),
+                dtype=float
+            )
+            for k, v in slices.items()
+        ])
+
+        tokens = cls(
             data=flat_data,
             labels=labels,
+            position=position,
+            condition=condition_values,
             self_attention_mask=self_attention_mask,
             padding_mask=None,
             functional_inputs=func_inputs_flat,
-            slices=slices,
-            labeller=labeller,
-            independence=independence
         )
 
-    def decode(self, flat_array: Optional[Array] = None) -> Dict[str, Array]:
-        """
-        Reconstruct PyTree from flat array.
+        if return_decoder:
+            def decoder(tokens: Tokens):
+                return decode_pytree(
+                    tokens.data,
+                    slices,
+                    tokens.sample_shape,
+                    is_subset=False
+                )
 
-        If flat_array is None, uses self.data.
+            return tokens, decoder
 
-        Parameters
-        ----------
-        flat_array : Optional[Array], optional
-            Flat array to decode. If None, uses self.data.
-
-        Returns
-        -------
-        Dict[str, Array]
-            Dictionary of reconstructed arrays
-        """
-        if flat_array is None:
-            flat_array = self.data
-
-        return decode_pytree(
-            flat_array,
-            self.slices,
-            self.sample_shape,
-            is_subset=False
-        )
-
-    def decode_keys(
-        self,
-        flat_array: Array,
-        keys: List[str]
-    ) -> Dict[str, Array]:
-        """
-        Reconstruct only specified keys from flat array.
-
-        Useful when target_keys is a subset of all keys.
-
-        Parameters
-        ----------
-        flat_array : Array
-            Flat array to decode
-        keys : List[str]
-            List of keys to reconstruct
-
-        Returns
-        -------
-        Dict[str, Array]
-            Dictionary containing only the specified keys
-        """
-        return decode_pytree_keys(
-            flat_array,
-            self.slices,
-            self.sample_shape,
-            keys
-        )
+        return tokens
 
     def tree_flatten(self) -> Tuple[Tuple, Dict[str, Any]]:
         """
@@ -267,15 +212,13 @@ class Tokens:
         children = (
             self.data,
             self.labels,
+            self.position,
+            self.condition,
             self.padding_mask,
-            self.functional_inputs
+            self.functional_inputs,
+            self.self_attention_mask,
         )
-        aux_data = {
-            'self_attention_mask': self.self_attention_mask,
-            'slices': self.slices,
-            'labeller': self.labeller,
-            'independence': self.independence
-        }
+        aux_data = {}
         return (children, aux_data)
 
     @classmethod
@@ -299,10 +242,21 @@ class Tokens:
         Tokens
             Reconstructed Tokens object
         """
+        (
+            data,
+            labels,
+            position,
+            condition,
+            padding_mask,
+            functional_inputs,
+            self_attention_mask,
+        ) = children
         return cls(
-            data=children[0],
-            labels=children[1],
-            padding_mask=children[2],
-            functional_inputs=children[3],
-            **aux_data
+            data=data,
+            labels=labels,
+            position=position,
+            condition=condition,
+            padding_mask=padding_mask,
+            functional_inputs=functional_inputs,
+            self_attention_mask=self_attention_mask,
         )

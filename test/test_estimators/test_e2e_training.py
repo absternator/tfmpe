@@ -157,6 +157,7 @@ class TestE2ETrainingFast:
             ode_kwargs={'rtol': 1e-3, 'atol': 1e-3},
         )
 
+    @pytest.mark.slow
     def test_fit_fast_trains_successfully(
         self, tfmpe_instance: TFMPE, training_data: tuple,
         validation_data: tuple
@@ -223,6 +224,7 @@ class TestE2ETrainingFast:
         # Check TFMPE instance returned
         assert isinstance(trained_tfmpe, TFMPE)
 
+    @pytest.mark.slow
     def test_fit_fast_attains_a_suitably_low_loss(
         self,
         tfmpe_instance: TFMPE,

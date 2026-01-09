@@ -13,11 +13,12 @@ def simple_labeller() -> Labeller:
 
 
 @pytest.fixture
-def context_tokens(simple_labeller: Labeller) -> Tokens:
+def simple_tokens(simple_labeller: Labeller) -> Tokens:
     """Create context tokens with mu and obs."""
     pytree = {
-        'mu': jnp.array([[1.0]]),
-        'obs': jnp.array([[0.1], [0.2]]),
+        'mu': jnp.array([[[1.0]]]),
+        'obs': jnp.array([[[0.1], [0.2]]]),
+        'theta': jnp.array([[[2.0], [3.0]]]),
     }
     independence = Independence(
         local=['obs'],
@@ -27,22 +28,8 @@ def context_tokens(simple_labeller: Labeller) -> Tokens:
         pytree,
         labeller=simple_labeller,
         independence=independence,
-        sample_ndims=0,
+        condition=['obs'],
+        sample_ndims=1,
         batch_ndims={'mu': 1, 'obs': 1},
-    )
-
-
-@pytest.fixture
-def param_tokens(simple_labeller: Labeller) -> Tokens:
-    """Create parameter tokens with theta."""
-    pytree = {
-        'theta': jnp.array([[2.0], [3.0]]),
-    }
-    independence = Independence(local=['theta'])
-    return Tokens.from_pytree(
-        pytree,
-        labeller=simple_labeller,
-        independence=independence,
-        sample_ndims=0,
-        batch_ndims={'theta': 1},
+        return_decoder=False
     )

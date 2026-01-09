@@ -1,15 +1,12 @@
 """Combine multiple Tokens objects for dataset accumulation."""
 
-from typing import Dict
-
 import jax.numpy as jnp
+from jax import tree
 from jaxtyping import Array
+from typing import Optional
+import dataclasses
 
-from .functional_inputs import FUNCTIONAL_INPUT_PAD_VALUE
-from .masks import build_self_attention_mask
 from .tokens import Tokens
-from .utils import Independence, SliceInfo
-
 
 def combine_tokens(tokens1: Tokens, tokens2: Tokens) -> Tokens:
     """
@@ -27,29 +24,20 @@ def combine_tokens(tokens1: Tokens, tokens2: Tokens) -> Tokens:
     Tokens
         Combined Tokens with concatenated samples and padded tokens
 
-    Raises
-    ------
     ValueError
-        If tokens have different independence specs
+        If tokens have incompatible functional_inputs
+
     ValueError
-        If one has functional_inputs and the other doesn't
+        If tokens have incompatible sample_ndims
 
     Notes
     -----
     - Sample dimension (axis 0) is concatenated
     - Token dimension (axis 1) is padded to max across both inputs
-    - Slices are updated to reflect max event_shape per key
-    - Union of all keys from both tokens is used
-    - Labels are extended to match padded token dimension
+    - Padding tokens are applied such that token.partition_idx are consistent
     - Self-attention masks are padded with zeros
     - Padding masks track which tokens are real vs padded
     """
-    # Validate compatibility
-    if tokens1.independence != tokens2.independence:
-        raise ValueError(
-            "Cannot combine tokens with different independence specs"
-        )
-
     # Check functional_inputs consistency
     has_func1 = tokens1.functional_inputs is not None
     has_func2 = tokens2.functional_inputs is not None
@@ -69,125 +57,179 @@ def combine_tokens(tokens1: Tokens, tokens2: Tokens) -> Tokens:
                 f"final dimensions ({final_dim1} vs {final_dim2})"
             )
 
-    # Compute union of all keys from both tokens, preserving order
-    union_keys = list(dict.fromkeys(tokens1.key_order + tokens2.key_order))
-
-    # Compute max event_shape per key
-    max_event_shapes: Dict[str, tuple] = {}
-    for key in union_keys:
-        has_key1 = key in tokens1.slices
-        has_key2 = key in tokens2.slices
-
-        if has_key1 and has_key2:
-            shape1 = tokens1.slices[key].event_shape
-            shape2 = tokens2.slices[key].event_shape
-            # Element-wise max
-            max_shape = tuple(
-                max(s1, s2) for s1, s2 in zip(shape1, shape2)
-            )
-        elif has_key1:
-            max_shape = tokens1.slices[key].event_shape
-        else:
-            max_shape = tokens2.slices[key].event_shape
-
-        max_event_shapes[key] = max_shape
-
-    # Build new slices with max event shapes
-    new_slices: Dict[str, SliceInfo] = {}
-    offset = 0
-    for key in union_keys:
-        event_shape = max_event_shapes[key]
-        n_tokens = 1
-        for dim in event_shape:
-            n_tokens *= dim
-
-        # Use batch_shape from whichever token has this key
-        if key in tokens1.slices:
-            batch_shape = tokens1.slices[key].batch_shape
-        else:
-            batch_shape = tokens2.slices[key].batch_shape
-
-        new_slices[key] = SliceInfo(
-            offset=offset,
-            event_shape=event_shape,
-            batch_shape=batch_shape
+    if tokens1.sample_ndims != tokens2.sample_ndims:
+        raise ValueError(
+            "Cannot combine tokens with different sample_ndims:"
+            f"sample_ndims ({tokens1.sample_ndims} vs {tokens2.sample_ndims})"
         )
-        offset += n_tokens
 
-    max_n_tokens = offset
+    max_n_condition = max(
+        tokens1.partition_idx,
+        tokens2.partition_idx
+    )
+
+    max_n_target = max(
+        tokens1.data.shape[tokens1.sample_ndims] - tokens1.partition_idx,
+        tokens2.data.shape[tokens2.sample_ndims] - tokens2.partition_idx,
+    )
 
     # Get sample shapes
     sample_ndims = len(tokens1.sample_shape)
-    n_samples1 = tokens1.data.shape[0]
-    n_samples2 = tokens2.data.shape[0]
 
-    # Pad data arrays to max_n_tokens
-    data1_padded = _pad_data_to_max_tokens(
-        tokens1.data, max_n_tokens, sample_ndims
-    )
-    data2_padded = _pad_data_to_max_tokens(
-        tokens2.data, max_n_tokens, sample_ndims
-    )
+    # Add a basic padding mask
+    n_tokens1 = tokens1.data.shape[tokens1.sample_ndims]
+    n_tokens2 = tokens2.data.shape[tokens2.sample_ndims]
+    tokens1.padding_mask = jnp.ones(tokens1.sample_shape + (n_tokens1,))
+    tokens2.padding_mask = jnp.ones(tokens2.sample_shape + (n_tokens2,))
 
-    # Concatenate data along sample dimension (axis 0)
-    combined_data = jnp.concatenate([data1_padded, data2_padded], axis=0)
-
-    # Build combined labels by extending per key
-    combined_labels = _build_combined_labels(
-        tokens1, tokens2, new_slices, n_samples1, n_samples2,
-        max_n_tokens
-    )
-
-    # Build combined self-attention mask using new slices
-    independence = (
-        tokens1.independence if tokens1.independence is not None
-        else Independence()
-    )
-    combined_sa_mask = build_self_attention_mask(new_slices, independence)
-
-    # Build combined padding mask
-    combined_padding_mask = _build_combined_padding_mask(
-        tokens1, tokens2, new_slices, n_samples1, n_samples2,
-        max_n_tokens
+    # Create Tokens-like structure for token_ndims to match pytree structure
+    # type: ignore for using ints instead of Arrays
+    token_ndims_tokens = Tokens(
+        data=1, #type: ignore
+        labels=1, #type: ignore
+        position=1, #type: ignore
+        condition=1, #type: ignore
+        padding_mask=1, #type: ignore
+        functional_inputs=1, #type: ignore
+        self_attention_mask=2, #type: ignore
+        partition_idx=tokens1.partition_idx
     )
 
-    # Combine functional inputs if present
-    combined_func_inputs = None
-    if has_func1:
-        # ignoring since pyright won't narrow down based on has_func1)
-        func1_padded = _pad_data_to_max_tokens(
-            tokens1.functional_inputs, # type: ignore 
-            max_n_tokens,
-            sample_ndims,
-            pad_value=FUNCTIONAL_INPUT_PAD_VALUE
-        )
-        func2_padded = _pad_data_to_max_tokens(
-            tokens2.functional_inputs, # type: ignore
-            max_n_tokens,
-            sample_ndims,
-            pad_value=FUNCTIONAL_INPUT_PAD_VALUE
-        )
-        combined_func_inputs = jnp.concatenate(
-            [func1_padded, func2_padded], axis=0
-        )
+    def split_leaf(leaf, idx, sample_ndims):
+        context_idx = jnp.arange(idx)
+        target_idx = jnp.arange(idx, leaf.shape[sample_ndims])
+        context = jnp.take(leaf, context_idx, axis=sample_ndims)
+        target = jnp.take(leaf, target_idx, axis=sample_ndims)
+        return context, target
 
-    return Tokens(
-        data=combined_data,
-        labels=combined_labels,
-        self_attention_mask=combined_sa_mask,
-        padding_mask=combined_padding_mask,
-        functional_inputs=combined_func_inputs,
-        slices=new_slices,
-        labeller=tokens1.labeller,
-        independence=tokens1.independence
+    def pad_token_leaf(leaf1: Optional[Array], leaf2: Optional[Array], ndims: int) -> Optional[Array]:
+        if leaf1 is None or leaf2 is None:
+            return None
+        if max_n_condition == 0:
+            return jnp.concatenate([
+                _pad_data_to_max_tokens(
+                    leaf1,
+                    max_n_target,
+                    sample_ndims,
+                    token_ndims=ndims
+                ),
+                _pad_data_to_max_tokens(
+                    leaf2,
+                    max_n_target,
+                    sample_ndims,
+                    token_ndims=ndims
+                ),
+            ], axis=0)
+        if ndims == 1:
+            context_1, target_1 = split_leaf(leaf1, tokens1.partition_idx, sample_ndims)
+            context_2, target_2 = split_leaf(leaf2, tokens2.partition_idx, sample_ndims)
+            context = jnp.concatenate([
+                _pad_data_to_max_tokens(
+                    context_1,
+                    max_n_condition,
+                    sample_ndims,
+                    token_ndims=ndims
+                ),
+                _pad_data_to_max_tokens(
+                    context_2,
+                    max_n_condition,
+                    sample_ndims,
+                    token_ndims=ndims
+                )
+            ], axis=0)
+            target = jnp.concatenate([
+                _pad_data_to_max_tokens(
+                    target_1,
+                    max_n_target,
+                    sample_ndims,
+                    token_ndims=ndims
+                ),
+                _pad_data_to_max_tokens(
+                    target_2,
+                    max_n_target,
+                    sample_ndims,
+                    token_ndims=ndims
+                )
+            ], axis=0)
+
+            return jnp.concatenate([context, target], axis=sample_ndims)
+        if ndims == 2:
+            def double_take(m, idx1, idx2):
+                """Select submatrix after sample_ndims"""
+                return jnp.take(
+                    jnp.take(m, idx1, axis=sample_ndims),
+                    idx2,
+                    axis=sample_ndims + 1
+                )
+
+            def submatrices(m, partition):
+                """Break m into submatrices by partitioning at the same index in first and second dimension"""
+                c_idx = jnp.arange(partition)
+                t_idx = jnp.arange(partition, m.shape[sample_ndims])
+                c_c = double_take(m, c_idx, c_idx)
+                c_t = double_take(m, c_idx, t_idx)
+                t_c = double_take(m, t_idx, c_idx)
+                t_t = double_take(m, t_idx, t_idx)
+                return (c_c, c_t, t_c, t_t)
+
+            def pad_submatrices(sm, partition, n):
+                """Pad submatrices based on max_n_condition and max_n_target"""
+                n_condition = partition
+                n_target = n - partition
+                pad_condition = max_n_condition - n_condition
+                pad_target = max_n_target - n_target
+                (c_c, c_t, t_c, t_t) = sm
+                c_c = jnp.pad(
+                    c_c,
+                    [(0, 0)] * sample_ndims + [(0, pad_condition), (0, pad_condition)],
+                    constant_values=0.0
+                )
+                c_t = jnp.pad(
+                    c_t,
+                    [(0, 0)] * sample_ndims + [(0, pad_condition), (0, pad_target)],
+                    constant_values=0.0
+                )
+                t_c = jnp.pad(
+                    t_c,
+                    [(0, 0)] * sample_ndims + [(0, pad_target), (0, pad_condition)],
+                    constant_values=0.0
+                )
+                t_t = jnp.pad(
+                    t_t,
+                    [(0, 0)] * sample_ndims + [(0, pad_target), (0, pad_target)],
+                    constant_values=0.0
+                )
+                return (c_c, c_t, t_c, t_t)
+
+            def pad_matrix(m, partition):
+                sm = submatrices(m, partition)
+                padded_sm = pad_submatrices(sm, partition, m.shape[sample_ndims])
+                (c_c, c_t, t_c, t_t) = padded_sm
+                return jnp.block([[c_c, c_t], [t_c, t_t]])
+
+            padded_leaf_1 = pad_matrix(leaf1, tokens1.partition_idx)
+            padded_leaf_2 = pad_matrix(leaf2, tokens2.partition_idx)
+
+            return jnp.concatenate([padded_leaf_1, padded_leaf_2], axis=0)
+        else:
+            raise NotImplementedError("padding token_ndims > 2 is not supported")
+
+    combined_tokens = tree.map(
+        pad_token_leaf,
+        tokens1,
+        dataclasses.replace(tokens2, partition_idx = tokens1.partition_idx),
+        token_ndims_tokens,
+        is_leaf=lambda x: x is None
     )
-
+    combined_tokens.partition_idx = max_n_condition
+    return combined_tokens
 
 def _pad_data_to_max_tokens(
     data: Array,
     max_n_tokens: int,
     sample_ndims: int,
-    pad_value: float = 0.0
+    pad_value: float = 0.0,
+    token_ndims: int = 1
 ) -> Array:
     """
     Pad data array to max_n_tokens on the token dimension.
@@ -216,117 +258,11 @@ def _pad_data_to_max_tokens(
 
     # Calculate padding: [(0, 0), ..., (0, pad_amount), (0, 0)]
     pad_width = [(0, 0)] * len(data.shape)
-    # Pad on token dimension (axis=sample_ndims)
-    pad_width[sample_ndims] = (0, max_n_tokens - current_n_tokens)
+
+    # Pad on token dimension(s)
+    for i in range(token_ndims):
+        pad_width[sample_ndims + i] = (0, max_n_tokens - current_n_tokens)
 
     return jnp.pad(
         data, pad_width, mode='constant', constant_values=pad_value
     )
-
-
-def _build_combined_labels(
-    tokens1: Tokens,
-    tokens2: Tokens,
-    new_slices: Dict,
-    n_samples1: int,
-    n_samples2: int,
-    max_n_tokens: int
-) -> Array:
-    """
-    Build combined labels array with extended labels per key.
-
-    Parameters
-    ----------
-    tokens1 : Tokens
-        First Tokens object
-    tokens2 : Tokens
-        Second Tokens object
-    new_slices : Dict
-        Updated slices with max event shapes
-    n_samples1 : int
-        Number of samples in tokens1
-    n_samples2 : int
-        Number of samples in tokens2
-    max_n_tokens : int
-        Maximum number of tokens
-
-    Returns
-    -------
-    Array
-        Combined labels array
-    """
-    # Build new labels using labeller on new_slices
-    # Use tokens1's labeller (both should have compatible labellers)
-    labels_1d = tokens1.labeller.label(new_slices)
-
-    # Broadcast to combined sample shape
-    sample_ndims = len(tokens1.sample_shape)
-    if sample_ndims > 0:
-        for _ in range(sample_ndims):
-            labels_1d = jnp.expand_dims(labels_1d, 0)
-        n_samples_combined = n_samples1 + n_samples2
-        broadcast_shape = (n_samples_combined,) + (max_n_tokens,)
-        labels = jnp.broadcast_to(labels_1d, broadcast_shape)
-    else:
-        labels = labels_1d
-
-    return labels
-
-
-def _build_combined_padding_mask(
-    tokens1: Tokens,
-    tokens2: Tokens,
-    new_slices: Dict,
-    n_samples1: int,
-    n_samples2: int,
-    max_n_tokens: int
-) -> Array:
-    """
-    Build combined padding mask tracking real vs padded tokens.
-
-    Parameters
-    ----------
-    tokens1 : Tokens
-        First Tokens object
-    tokens2 : Tokens
-        Second Tokens object
-    new_slices : Dict
-        Updated slices with max event shapes
-    n_samples1 : int
-        Number of samples in tokens1
-    n_samples2 : int
-        Number of samples in tokens2
-    max_n_tokens : int
-        Maximum number of tokens
-
-    Returns
-    -------
-    Array
-        Combined padding mask with shape (n_samples_combined,
-        max_n_tokens)
-    """
-    # Build padding masks per sample based on original event shapes
-    def _build_padding_for_tokens(tokens: Tokens, n_samples: int) -> Array:
-        mask = jnp.zeros((n_samples, max_n_tokens), dtype=jnp.int32)
-
-        # Only mark real tokens for keys that exist in this token
-        for key in tokens.key_order:
-            orig_event_shape = tokens.slices[key].event_shape
-
-            # Number of real tokens for this key
-            n_real_tokens = 1
-            for dim in orig_event_shape:
-                n_real_tokens *= dim
-
-            # Offset in the new (combined) token space
-            offset = new_slices[key].offset
-
-            # Set mask to 1 for real tokens
-            mask = mask.at[:, offset:offset + n_real_tokens].set(1)
-
-        return mask
-
-    mask1 = _build_padding_for_tokens(tokens1, n_samples1)
-    mask2 = _build_padding_for_tokens(tokens2, n_samples2)
-
-    return jnp.concatenate([mask1, mask2], axis=0)

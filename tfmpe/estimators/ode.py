@@ -1,19 +1,20 @@
 """ODE solving helpers for flow matching estimators."""
 
 from typing import Callable, Tuple
+import dataclasses
 
 import diffrax
 import jax
 import jax.numpy as jnp
+from jax import tree
 from jaxtyping import Array, Scalar
 
 from ..preprocessing.tokens import Tokens
 
 
 def solve_forward_ode(
-    vf_fn: Callable[[Tokens, Tokens, Scalar], Array],
-    context: Tokens,
-    params: Tokens,
+    vf_fn: Callable[[Tokens, Scalar], Array],
+    tokens: Tokens,
     solver,
     rtol: float = 1e-5,
     atol: float = 1e-5,
@@ -24,10 +25,8 @@ def solve_forward_ode(
     ----------
     vf_fn : Callable
         Vector field function f(context, params, t) -> Array
-    context : Tokens
-        Context tokens (fixed during integration)
-    params : Tokens
-        Parameter tokens being evolved
+    tokens: Tokens
+        Singleton tokens for integration
     solver : diffrax solver
         Solver instance (e.g., Diffrax Dopri5)
     rtol : float
@@ -38,12 +37,22 @@ def solve_forward_ode(
     Returns
     -------
     Tokens
-        Final parameter tokens at t=1
+        Final target tokens at t=1
     """
     def ode_func(t, y_data: Array, args) -> Array:
-        params.data = y_data
-        v = vf_fn(context, params, t)
-        return v
+        data = tokens.data.at[tokens.partition_idx:].set(y_data)
+        tokens_t = dataclasses.replace(
+            tokens,
+            data=data
+        )
+        tokens_t = tree.map(
+            lambda leaf: leaf[None,...],
+            tokens_t
+        )
+        v = vf_fn(tokens_t, t)
+        return v[0]
+
+    y0 = tokens.data[tokens.partition_idx:]
 
     step_controller = diffrax.PIDController(
         rtol=rtol,
@@ -55,20 +64,21 @@ def solve_forward_ode(
         t0=0.0,
         t1=1.0,
         dt0=None,
-        y0=params.data,
+        y0=y0,
         stepsize_controller=step_controller,
         saveat=diffrax.SaveAt(t1=True),
     )
 
     assert solution.ys is not None
-    params.data = solution.ys[0]
-    return params
-
+    output_tokens = dataclasses.replace(
+        tokens,
+        data=tokens.data.at[tokens.partition_idx:].set(solution.ys[0])
+    )
+    return output_tokens
 
 def solve_backward_ode(
-    vf_fn: Callable[[Tokens, Tokens, Scalar], Array],
-    context: Tokens,
-    params: Tokens,
+    vf_fn: Callable[[Tokens, Scalar], Array],
+    tokens: Tokens,
     solver,
     rtol: float = 1e-5,
     atol: float = 1e-5,
@@ -97,8 +107,18 @@ def solve_backward_ode(
     """
     def ode_func(t, y_data: Array, args) -> Array:
         # Negate for backward direction (t: 1 -> 0)
-        params.data = y_data
-        return -vf_fn(context, params, 1.0 - t)
+        data = tokens.data.at[tokens.partition_idx:].set(y_data)
+        tokens_t = dataclasses.replace(
+            tokens,
+            data=data
+        )
+        tokens_t = tree.map(
+            lambda leaf: leaf[None,...],
+            tokens_t
+        )
+        v = vf_fn(tokens_t, 1.0 - t)
+        return v[0]
+
 
     step_controller = diffrax.PIDController(
         rtol=rtol,
@@ -110,20 +130,21 @@ def solve_backward_ode(
         t0=0.0,
         t1=1.0,
         dt0=None,
-        y0=params.data,
+        y0=tokens.data[tokens.partition_idx:],
         stepsize_controller=step_controller,
         saveat=diffrax.SaveAt(t1=True),
     )
 
     assert solution.ys is not None
-    params.data = solution.ys[0]
-    return params
-
+    output_tokens = dataclasses.replace(
+        tokens,
+        data=tokens.data.at[tokens.partition_idx:].set(solution.ys[0])
+    )
+    return output_tokens
 
 def solve_augmented_ode(
-    vf_fn: Callable[[Tokens, Tokens, Scalar], Array],
-    context: Tokens,
-    params: Tokens,
+    vf_fn: Callable[[Tokens, Scalar], Array],
+    tokens: Tokens,
     solver,
     rng: Array,
     rtol: float = 1e-5,
@@ -161,12 +182,10 @@ def solve_augmented_ode(
     Tuple[Tokens, Scalar]
         (final_params at t=0, final_log_det_jacobian)
     """
-    if rng is None:
-        rng = jax.random.PRNGKey(0)
-
     # Pre-sample epsilon array for stochastic trace estimation
+    n_tokens = tokens.data.shape[0] - tokens.partition_idx
     epsilon_array = jax.random.normal(
-        rng, (n_epsilon,) + params.data.shape
+        rng, (n_epsilon, n_tokens) + tokens.data.shape[1:]
     )
 
     # Backward integration: negate both time and vector field
@@ -177,7 +196,7 @@ def solve_augmented_ode(
         aug_state: Tuple[Array, Scalar],
         args,
     ) -> Tuple[Array, Scalar]:
-        y_data, log_det = aug_state
+        y_data, _ = aug_state
 
         # Map ODE time back to original time direction
         # ODE integrates from t=1 to t=0 as t goes from -1 to 0
@@ -187,10 +206,18 @@ def solve_augmented_ode(
         # Compute vector field at actual time
         def vf_wrapper(y_inner):
             # Apply vector sign to both time and dynamics
-            params.data = y_inner
-            return vector_sign * vf_fn(
-                context, params, actual_time
+            inner_data = tokens.data.at[tokens.partition_idx:].set(y_inner)
+            inner_tokens = dataclasses.replace(
+                tokens,
+                data = inner_data
             )
+            inner_tokens = tree.map(
+                lambda leaf: leaf[None, ...],
+                inner_tokens
+            )
+            return vector_sign * vf_fn(
+                inner_tokens, actual_time
+            )[0]
 
         # Compute trace via stochastic VJP
         # tr(∂f/∂x) ≈ mean_i[eps_i^T @ (∂f/∂x)^T @ eps_i]
@@ -211,7 +238,10 @@ def solve_augmented_ode(
         return (f_y, -trace_estimate)
 
     # Initial augmented state at t=1
-    aug_y0 = (params.data, jnp.array(0.0))
+    aug_y0 = (
+        tokens.data[tokens.partition_idx:],
+        jnp.array(0.0)
+    )
 
     step_controller = diffrax.PIDController(
         rtol=rtol,
@@ -234,5 +264,9 @@ def solve_augmented_ode(
     assert solution.ys is not None
     final_y_data = solution.ys[0][0]
     final_log_det = solution.ys[1][0]
-    params.data = final_y_data
-    return params, final_log_det
+    final_data = tokens.data.at[tokens.partition_idx:].set(final_y_data)
+    final_tokens = dataclasses.replace(
+        tokens,
+        data = final_data
+    )
+    return final_tokens, final_log_det

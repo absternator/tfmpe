@@ -10,7 +10,12 @@ from flax import nnx
 from jaxtyping import Array
 
 from ..preprocessing.tokens import Tokens
-from .ode import solve_forward_ode, solve_augmented_ode
+from .ode import (
+    solve_forward_ode,
+    solve_backward_ode,
+    solve_augmented_ode
+)
+import dataclasses
 
 class TokenisedVectorField(Protocol):
     """Protocol for vector field networks on tokenised data.
@@ -21,16 +26,14 @@ class TokenisedVectorField(Protocol):
     """
 
     def __call__(
-        self, context: Tokens, params: Tokens, time: Array
+        self, tokens: Tokens, time: Array
     ) -> Array:
         """Compute velocity for flow matching.
 
         Parameters
         ----------
-        context : Tokens
-            Context tokens (observations, etc.)
-        params : Tokens
-            Parameter tokens
+        tokens: Tokens
+            Tokens to compute vector fields for
         time : Array
             Time points, shape (batch,) or scalar
 
@@ -258,8 +261,7 @@ class TFMPE(nnx.Module):
 
     def sample_posterior(
         self,
-        context: Tokens,
-        params: Tokens,
+        tokens: Tokens
     ) -> Tokens:
         """Generate posterior samples via forward ODE solving.
 
@@ -268,13 +270,8 @@ class TFMPE(nnx.Module):
 
         Parameters
         ----------
-        context : Tokens
-            Context tokens (observations, etc.)
-        params : Tokens
-            Parameter token template with structure metadata
-            (labels, masks, slices, functional_inputs, independence).
-            The data field will be filled with base distribution
-            samples.
+        tokens: Tokens
+            parameter and observation tokens
 
         Returns
         -------
@@ -282,85 +279,38 @@ class TFMPE(nnx.Module):
             Posterior samples with same structure metadata as params
         """
         # Sample from base distribution into params.data
-        source_samples = params.with_data(
-            self.base_dist.sample(params.data.shape)
+        target_n_tokens = tokens.data.shape[1] - tokens.partition_idx
+        target_shape = tokens.sample_shape + (target_n_tokens, tokens.data.shape[-1])
+        source_data = tokens.data.at[:, tokens.partition_idx:].set(
+            self.base_dist.sample(target_shape)
+        )
+        source_samples = dataclasses.replace(
+            tokens,
+            data=source_data
         )
 
         vf_fn = _make_stateless(self.vf_network)
 
         param_axes = Tokens(
             data=0,
-            labels=None if source_samples.labels.ndim == 1 else 0,
-            padding_mask=None,
+            labels=0,
+            position=0,
+            condition=0,
+            self_attention_mask=0,
+            partition_idx=source_samples.partition_idx,
+            padding_mask=None if source_samples.padding_mask is None else 0,
             functional_inputs=None if source_samples.functional_inputs is None else 0,
-            self_attention_mask=source_samples.self_attention_mask,
-            slices=source_samples.slices,
-            labeller=source_samples.labeller,
-            independence=source_samples.independence
         )
 
-        if context.data.shape[0] > 1:
-            def solve_params_with_context(context, param):
-                # Solve forward ODE using ODE helper
-                param = param.with_data(param.data[None,...])
-                param.labels = param.labels[None,...]
-                if param.functional_inputs is not None:
-                    param.functional_inputs = param.functional_inputs[None,...]
-                context = context.with_data(context.data[None,...])
-                context.labels = context.labels[None,...]
-                if context.functional_inputs is not None:
-                    context.functional_inputs = context.functional_inputs[None,...]
-                output_tokens = solve_forward_ode(
-                    vf_fn=vf_fn,
-                    context=context,
-                    params=param,
-                    solver=self.solver,
-                    rtol=self.ode_kwargs["rtol"],
-                    atol=self.ode_kwargs["atol"],
-                )
-                output_tokens = output_tokens.with_data(
-                    output_tokens.data[0]
-                )
-                output_tokens.labels = output_tokens.labels[0]
-                if output_tokens.functional_inputs is not None:
-                    output_tokens.functional_inputs = output_tokens.functional_inputs[0]
-                return output_tokens
-
-            context_axes = Tokens(
-                data=0,
-                labels=None if context.labels.ndim == 1 else 0,
-                padding_mask=None,
-                functional_inputs=None if context.functional_inputs is None else 0,
-                self_attention_mask=context.self_attention_mask,
-                slices=context.slices,
-                labeller=context.labeller,
-                independence=context.independence
-            )
-            return jax.vmap(
-                solve_params_with_context,
-                in_axes=[context_axes, param_axes]
-            )(context, source_samples)
-
-        def solve_params(param):
+        def solve_params(tokens):
             # Solve forward ODE using ODE helper
-            param = param.with_data(param.data[None,...])
-            param.labels = param.labels[None,...]
-            if param.functional_inputs is not None:
-                param.functional_inputs = param.functional_inputs[None,...]
             output_tokens = solve_forward_ode(
                 vf_fn=vf_fn,
-                context=context,
-                params=param,
+                tokens=tokens,
                 solver=self.solver,
                 rtol=self.ode_kwargs["rtol"],
                 atol=self.ode_kwargs["atol"],
             )
-            output_tokens = output_tokens.with_data(
-                output_tokens.data[0]
-            )
-            output_tokens.labels = output_tokens.labels[0]
-            if output_tokens.functional_inputs is not None:
-                output_tokens.functional_inputs = output_tokens.functional_inputs[0]
             return output_tokens
 
 
@@ -371,8 +321,7 @@ class TFMPE(nnx.Module):
 
     def log_prob_posterior_samples(
         self,
-        theta: Tokens,
-        context: Tokens,
+        tokens: Tokens,
         n_epsilon: int = 10,
     ) -> Array:
         """Compute log probabilities for posterior samples.
@@ -394,20 +343,34 @@ class TFMPE(nnx.Module):
         Array
             Log probability scalar
         """
-        # Compute log probability of base distribution
-        log_prob_base = self.base_dist.log_prob(theta.data)
-
         # Solve augmented ODE to get trace-based log determinant
         rng = jax.random.PRNGKey(0)
-        theta, log_det = solve_augmented_ode(
-            vf_fn=_make_stateless(self.vf_network),
-            context=context,
-            params=theta,
-            solver=self.solver,
-            rng=rng,
-            rtol=self.ode_kwargs["rtol"],
-            atol=self.ode_kwargs["atol"],
-            n_epsilon=n_epsilon,
+
+        def solve_log_prob(tokens):
+            theta_tokens, log_det = solve_augmented_ode(
+                vf_fn=_make_stateless(self.vf_network),
+                tokens=tokens,
+                solver=self.solver,
+                rng=rng,
+                rtol=self.ode_kwargs["rtol"],
+                atol=self.ode_kwargs["atol"],
+                n_epsilon=n_epsilon,
+            )
+            return theta_tokens, log_det
+
+        theta_tokens, log_det = jax.vmap(
+            solve_log_prob,
+            in_axes = [
+                jax.tree.map(
+                    lambda leaf: None if leaf is None else 0,
+                    tokens,
+                )
+            ]
+        )(tokens)
+
+        # Compute log probability of base distribution
+        log_prob_base = self.base_dist.log_prob(
+            theta_tokens.data[:, theta_tokens.partition_idx:]
         )
 
         # Total log probability
@@ -420,10 +383,10 @@ def _make_stateless(model: TokenisedVectorField) -> TokenisedVectorField:
         graphdef, state = nnx.split(model)
 
         def stateless_vf_fn(
-            context: Tokens, params: Tokens, time: Array
+            tokens: Tokens, time: Array
         ) -> Array:
             model = nnx.merge(graphdef, state)
-            vf = model(context, params, time)
+            vf = model(tokens, time)
             return vf
 
         return stateless_vf_fn

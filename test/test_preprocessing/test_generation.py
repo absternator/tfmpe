@@ -70,6 +70,7 @@ class TestTokenGenerator:
             simulator_fn=mock_simulator_fn,
             functional_input_fn=None,
             independence=simple_independence,
+            condition=['obs'],
             n_samples=n_samples,
             batch_size=batch_size,
             seed=42
@@ -97,6 +98,7 @@ class TestTokenGenerator:
             simulator_fn=mock_simulator_fn,
             functional_input_fn=None,
             independence=simple_independence,
+            condition=['obs'],
             n_samples=30,
             batch_size=batch_size,
             seed=42
@@ -131,6 +133,7 @@ class TestTokenGenerator:
             simulator_fn=mock_simulator_fn,
             functional_input_fn=None,
             independence=simple_independence,
+            condition=['obs'],
             n_samples=n_samples,
             batch_size=batch_size,
             seed=42
@@ -148,45 +151,6 @@ class TestTokenGenerator:
 
 class TestPyTreeRegistration:
     """Test PyTree registration for Tokens."""
-
-    def test_aux_data_not_transformed_by_tree_map(
-        self,
-        mock_prior_fn,
-        mock_simulator_fn,
-        simple_independence
-    ):
-        """Test that aux_data fields are not transformed by tree.map."""
-        key = jr.key(42)
-        k1, k2 = jr.split(key)
-        params = mock_prior_fn(k1, 10)
-        obs = mock_simulator_fn(k2, params)
-        data = params | obs
-
-        tokens = Tokens.from_pytree(
-            data,
-            independence=simple_independence,
-            sample_ndims=1
-        )
-
-        batched = jax.tree.map(
-            lambda x: x.reshape((2, 5) + x.shape[1:]),
-            tokens
-        )
-
-        assert (
-            jnp.array_equal(
-                batched.self_attention_mask,
-                tokens.self_attention_mask
-            )
-        )
-        assert batched.slices == tokens.slices
-        assert batched.labeller == tokens.labeller
-        assert batched.key_order == tokens.key_order
-
-        assert batched.data.shape[0] == 2
-        assert batched.data.shape[1] == 5
-        assert batched.labels.shape[0] == 2
-        assert batched.labels.shape[1] == 5
 
     def test_batching_with_reshape_pattern(
         self,
@@ -207,6 +171,7 @@ class TestPyTreeRegistration:
 
         tokens = Tokens.from_pytree(
             data,
+            condition=['obs'],
             independence=simple_independence,
             sample_ndims=1
         )
@@ -221,14 +186,6 @@ class TestPyTreeRegistration:
         assert batches.data.shape[1] == batch_size
         assert batches.labels.shape[0] == n_batches
         assert batches.labels.shape[1] == batch_size
-
-        assert (
-            jnp.array_equal(
-                batches.self_attention_mask,
-                tokens.self_attention_mask
-            )
-        )
-
 
 class TestBatchingWithFunctionalInputs:
     """Test batching with functional inputs present."""
@@ -259,6 +216,7 @@ class TestBatchingWithFunctionalInputs:
 
         tokens = Tokens.from_pytree(
             data,
+            condition=['obs'],
             independence=simple_independence,
             functional_inputs=func_inputs,
             sample_ndims=1
@@ -288,6 +246,7 @@ class TestBatchingWithFunctionalInputs:
 
         tokens = Tokens.from_pytree(
             data,
+            condition=['obs'],
             independence=simple_independence,
             sample_ndims=1
         )

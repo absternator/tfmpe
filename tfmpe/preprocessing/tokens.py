@@ -5,7 +5,17 @@ masking, functional inputs, and metadata into a single coherent interface.
 """
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple, Union, Callable
+from typing import (
+    overload,
+    Any,
+    Dict,
+    List,
+    Optional,
+    Tuple,
+    Union,
+    Callable,
+    Literal
+)
 from math import prod
 
 import jax.numpy as jnp
@@ -37,6 +47,8 @@ class Tokens:
     self_attention_mask : Array
         Self-attention mask for all tokens, shape
         (n_total_tokens, n_total_tokens)
+    partition_idx: int
+        Static index which separates conditional and target data
     padding_mask : Optional[Array]
         Padding mask, shape (*sample_shape, n_total_tokens)
     functional_inputs : Optional[Array]
@@ -49,8 +61,21 @@ class Tokens:
     position: Array
     condition: Array
     self_attention_mask: Array
+    partition_idx: int
     padding_mask: Optional[Array]
     functional_inputs: Optional[Array]
+
+    @property
+    def sample_ndims(self) -> int:
+        """
+        Get sample shape from data array.
+
+        Returns
+        -------
+        Tuple[int, ...]
+            Shape of sample dimensions
+        """
+        return len(self.data.shape) - 2  # Remove event and batch
 
     @property
     def sample_shape(self) -> Tuple[int, ...]:
@@ -62,9 +87,9 @@ class Tokens:
         Tuple[int, ...]
             Shape of sample dimensions
         """
-        sample_ndims = len(self.data.shape) - 2  # Remove event and batch
-        return self.data.shape[:sample_ndims]
+        return self.data.shape[:self.sample_ndims]
 
+    @overload
     @classmethod
     def from_pytree(
         cls,
@@ -75,7 +100,32 @@ class Tokens:
         functional_inputs: Optional[Dict[str, Array]] = None,
         sample_ndims: int = 1,
         batch_ndims: Optional[Dict[str, int]] = None,
-        return_decoder: Optional[bool] = False
+        return_decoder: Literal[False] = False
+    ) -> 'Tokens': ...
+    @overload
+    @classmethod
+    def from_pytree(
+        cls,
+        data: Dict[str, Array],
+        condition: List[str],
+        labeller: Optional[Labeller] = None,
+        independence: Optional[Independence] = None,
+        functional_inputs: Optional[Dict[str, Array]] = None,
+        sample_ndims: int = 0,
+        batch_ndims: Optional[Dict[str, int]] = None,
+        return_decoder: Literal[True] = True
+    ) -> Union['Tokens', Tuple['Tokens', Callable]]: ...
+    @classmethod
+    def from_pytree(
+        cls,
+        data: Dict[str, Array],
+        condition: List[str],
+        labeller: Optional[Labeller] = None,
+        independence: Optional[Independence] = None,
+        functional_inputs: Optional[Dict[str, Array]] = None,
+        sample_ndims: int = 0,
+        batch_ndims: Optional[Dict[str, int]] = None,
+        return_decoder: bool = False
     ) -> Union['Tokens', Tuple['Tokens', Callable]]:
         """
         Create Tokens from structured PyTree.
@@ -123,10 +173,18 @@ class Tokens:
             independence = Independence()
 
         # Flatten the PyTree
+        # Sort data such that conditioning variables come first
+        key_order = sorted(data.keys(), key=lambda k: k not in condition)
+        data = { k: data[k] for k in key_order }
         flat_data, slices = flatten_pytree(
             data,
             sample_ndims=sample_ndims,
             batch_ndims=batch_ndims
+        )
+        partition_idx = next(
+            s.offset
+            for k, s in slices.items()
+            if k not in condition
         )
 
         # Build labels array
@@ -135,21 +193,20 @@ class Tokens:
 
         # Generate labels using Labeller
         labels_1d = labeller.label(slices)
-
-        # Broadcast to sample shape if needed
-        if sample_ndims > 0:
-            # Expand dims and broadcast
-            for _ in range(sample_ndims):
-                labels_1d = jnp.expand_dims(labels_1d, 0)
-            broadcast_shape = sample_shape + (total_tokens,)
-            labels = jnp.broadcast_to(labels_1d, broadcast_shape)
-        else:
-            labels = labels_1d
+        broadcast_shape = sample_shape + (total_tokens,)
+        labels = jnp.broadcast_to(
+            labels_1d.reshape((1,) * sample_ndims + (total_tokens,)),
+            broadcast_shape
+        )
 
         # Build self-attention mask
         self_attention_mask = build_self_attention_mask(
             slices,
             independence
+        )
+        self_attention_mask = jnp.broadcast_to(
+            self_attention_mask.reshape((1,) * sample_ndims + self_attention_mask.shape),
+            sample_shape + self_attention_mask.shape
         )
 
         # Flatten functional inputs if provided
@@ -165,6 +222,10 @@ class Tokens:
             jnp.arange(prod(s.event_shape))
             for s in slices.values()
         ])
+        position = jnp.broadcast_to(
+            position.reshape((1,) * sample_ndims + (total_tokens,)),
+            broadcast_shape
+        )
 
         condition_values = jnp.concatenate([
             jnp.full(
@@ -174,6 +235,10 @@ class Tokens:
             )
             for k, v in slices.items()
         ])
+        condition_values = jnp.broadcast_to(
+            condition_values.reshape((1,) * sample_ndims + (total_tokens,)),
+            broadcast_shape
+        )
 
         tokens = cls(
             data=flat_data,
@@ -183,6 +248,7 @@ class Tokens:
             self_attention_mask=self_attention_mask,
             padding_mask=None,
             functional_inputs=func_inputs_flat,
+            partition_idx=partition_idx
         )
 
         if return_decoder:
@@ -218,7 +284,7 @@ class Tokens:
             self.functional_inputs,
             self.self_attention_mask,
         )
-        aux_data = {}
+        aux_data = {"partition_idx": self.partition_idx}
         return (children, aux_data)
 
     @classmethod
@@ -259,4 +325,5 @@ class Tokens:
             padding_mask=padding_mask,
             functional_inputs=functional_inputs,
             self_attention_mask=self_attention_mask,
+            partition_idx=aux_data["partition_idx"]
         )

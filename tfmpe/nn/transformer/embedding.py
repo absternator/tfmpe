@@ -169,17 +169,13 @@ class Embedding(nnx.Module):
         )
 
         time_expanded = jnp.broadcast_to(
-            jnp.atleast_1d(time)[:, None, None],
+            jnp.atleast_1d(time)[..., None, None],
             sample_shape + (n_tokens, 1),
         )
 
         # Compute and embed positions
-        pos = jnp.concatenate([
-            jnp.arange(prod(s.event_shape))
-            for s in tokens.slices.values()
-        ])
         pos_expanded = jnp.broadcast_to(
-            pos[None, :, None],
+            tokens.position[..., None],
             sample_shape + (n_tokens, 1)
         )
         pos_emb = self.pos_emb(pos_expanded)

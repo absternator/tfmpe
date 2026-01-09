@@ -30,6 +30,9 @@ class TokenGenerator:
         Function that takes params and returns functional inputs
     independence : Independence
         Independence specification for mask generation
+    condition : list[str], optional
+        List of keys which correspond to conditioning variables. Defaults to
+        empty list (all variables are targets).
     n_samples : int
         Total number of samples to generate
     batch_size : int
@@ -44,6 +47,7 @@ class TokenGenerator:
     ...     simulator_fn=my_simulator,
     ...     functional_input_fn=None,
     ...     independence={'local': ['obs']},
+    ...     condition=['obs'],
     ...     n_samples=1000,
     ...     batch_size=100,
     ...     seed=42
@@ -60,6 +64,7 @@ class TokenGenerator:
             Callable[[dict[str, Array]], dict[str, Array]]
         ],
         independence: Independence,
+        condition: list[str],
         n_samples: int,
         batch_size: int,
         seed: int,
@@ -69,6 +74,7 @@ class TokenGenerator:
         self.simulator_fn = simulator_fn
         self.functional_input_fn = functional_input_fn
         self.independence = independence
+        self.condition = condition
         self.n_samples = n_samples
         self.batch_size = batch_size
         self.seed = seed
@@ -95,6 +101,7 @@ class TokenGenerator:
 
             tokens = Tokens.from_pytree(
                 data,
+                condition=self.condition,
                 labeller=None,
                 independence=self.independence,
                 functional_inputs=func_inputs,

@@ -8,20 +8,24 @@ from math import prod
 
 import jax
 from tqdm import tqdm
-import jax.numpy as jnp
+from jax import tree, numpy as jnp
 import optax
 from flax import nnx
-from jaxtyping import Array, PRNGKeyArray
+from jaxtyping import Array, PRNGKeyArray, PyTree
+from math import prod
 
-from tfmpe.estimators.tfmpe import TFMPE
-from tfmpe.preprocessing.generator import TokenGenerator
-from tfmpe.preprocessing.tokens import Tokens
-from tfmpe.preprocessing.utils import Independence, Labeller
+from .tfmpe import TFMPE
+from .proposals import truncated_proposal_rejection
+from ..preprocessing.generator import TokenGenerator
+from ..preprocessing.tokens import Tokens
+from ..preprocessing.utils import Independence, Labeller
+from ..preprocessing.combine import combine_tokens
+
+import dataclasses
 
 def cfm_loss(
     tfmpe: TFMPE,
-    theta: Tokens,
-    context: Tokens,
+    tokens: Tokens,
     time: Array,
 ) -> Array:
     """Continuous Flow Matching loss with batched inputs.
@@ -33,12 +37,8 @@ def cfm_loss(
     ----------
     tfmpe : TFMPE
         TFMPE model instance
-    theta : Tokens
-        Parameter tokens with leading batch dimension.
-        data shape: (batch, *state_shape)
-    context : Tokens
-        Context tokens with leading batch dimension.
-        data shape: (batch, *context_shape)
+    tokens: Tokens
+        Tokens to compute loss over
     time : Array
         Time points for batch. Shape: (batch,)
 
@@ -48,7 +48,7 @@ def cfm_loss(
         Scalar loss (averaged over batch)
     """
     sigma_min = 0.001
-    theta_data = theta.data
+    theta_data = tokens.data[:, tokens.partition_idx:]
 
     # Sample from base distribution
     theta_0 = tfmpe.base_dist.sample(theta_data.shape)
@@ -68,23 +68,27 @@ def cfm_loss(
     u_target = numerator / denominator
 
     # Set theta.data to interpolated values and evaluate vf
+    new_data = tokens.data.at[:, tokens.partition_idx:].set(theta_t)
+    theta_t_tokens = dataclasses.replace(tokens, data = new_data)
     v_pred = tfmpe.vf_network(
-        context,
-        theta.with_data(theta_t),
+        theta_t_tokens,
         time
     )
+
+    if tokens.padding_mask is not None:
+        theta_padding_mask = tokens.padding_mask[tokens.partition_idx]
+        return jnp.sum(
+            jnp.square(v_pred - u_target) * theta_padding_mask
+        ) / jnp.sum(theta_padding_mask)
 
     return jnp.mean(
         jnp.square(v_pred - u_target)
     )
 
-
 def fit_fast(
     tfmpe: TFMPE,
-    train_params: Tokens,
-    train_context: Tokens,
-    val_params: Tokens,
-    val_context: Tokens,
+    train_tokens: Tokens,
+    val_tokens: Tokens,
     opt: nnx.Optimizer,
     n_iter: int,
     batch_size: int,
@@ -99,14 +103,10 @@ def fit_fast(
     ----------
     tfmpe : TFMPE
         TFMPE model to train
-    train_params : Tokens
-        Training parameter tokens
-    train_context : Tokens
-        Training context tokens (observations, etc.)
-    val_params : Tokens
-        Validation parameter tokens
-    val_context : Tokens
-        Validation context tokens
+    train_tokens: Tokens
+        Training tokens
+    val_tokens: Tokens
+        Validation tokens
     opt : nnx.Optimizer
         NNX optimizer instance already initialized with tfmpe
     n_iter : int
@@ -123,15 +123,14 @@ def fit_fast(
         - training losses shape (n_iter,)
         - validation losses shape (n_iter,)
     """
-    n_train = train_params.data.shape[0]
+    n_train = train_tokens.data.shape[0]
     n_batches = n_train // batch_size
 
     # Batch body: process single batch
     def batch_body(carry, batch_data):
         tfmpe_model, opt_model = carry
         (
-            batch_params,
-            batch_context,
+            batch,
             batch_rng,
         ) = batch_data
 
@@ -143,8 +142,7 @@ def fit_fast(
         def loss_fn(model):
             return cfm_loss(
                 tfmpe=model,
-                theta=batch_params,
-                context=batch_context,
+                tokens=batch,
                 time=batch_times,
             )
 
@@ -163,17 +161,11 @@ def fit_fast(
         epoch_rng, perm_key = jax.random.split(epoch_rng)
         perm = jax.random.permutation(perm_key, n_train)
 
-        shuffled_params = jax.tree.map(
+        shuffled_tokens = tree.map(
             lambda x: x[perm[:n_batches * batch_size]].reshape(
                 (n_batches, batch_size) + x.shape[1:]
             ),
-            train_params,
-        )
-        shuffled_context = jax.tree.map(
-            lambda x: x[perm[:n_batches * batch_size]].reshape(
-                (n_batches, batch_size) + x.shape[1:]
-            ),
-            train_context,
+            train_tokens,
         )
 
         # Generate RNG keys for each batch
@@ -182,8 +174,7 @@ def fit_fast(
 
         # Stack batch data along first dimension for scanning
         batch_data = (
-            shuffled_params,
-            shuffled_context,
+            shuffled_tokens,
             batch_rngs,
         )
 
@@ -197,13 +188,12 @@ def fit_fast(
 
         # Compute validation loss
         epoch_rng, key_times = jax.random.split(epoch_rng)
-        val_size = val_params.data.shape[0]
+        val_size = val_tokens.data.shape[0]
         val_times = jax.random.uniform(key_times, (val_size,))
 
         val_loss = cfm_loss(
             tfmpe=tfmpe_model,
-            theta=val_params,
-            context=val_context,
+            tokens=val_tokens,
             time=val_times,
         )
 
@@ -428,9 +418,13 @@ def fit_bottom_up(
     rng: PRNGKeyArray,
     independence: Independence,
     labeller: Labeller,
+    prior_log_prob: Callable[[PyTree, Array], float],
+    prob_transform: Optional[Callable] = None,
+    obs_f_in: Optional[Dict] = None,
     f_in_fn: Optional[Callable]=None,
     f_in_args: Optional[list]=None,
-    f_in_args_global: Optional[list]=None
+    f_in_args_global: Optional[list]=None,
+    epsilon: float = 1e-3
 ) -> Tuple[TFMPE, List[Tuple[Array, Array, Array, Array]]]:
     """Multi-round bottom-up training algorithm.
 
@@ -509,275 +503,306 @@ def fit_bottom_up(
     # Validate inputs
     if n_rounds < 1:
         raise ValueError("n_rounds must be >= 1")
-    if n_rounds > 1:
-        raise NotImplementedError("Only n_rounds=1 supported")
 
     all_losses = []
-
-    # Learn local likelihood
 
     rng, key_prior = jax.random.split(rng)
     rng, key_sim = jax.random.split(rng)
 
-    # Sample theta_local from prior with n=1
-    if f_in_fn is not None:
-        rng, key_f_in = jax.random.split(rng)
-        f_in = f_in_fn(key_f_in, n_samples_per_round, *f_in_args)
-    else:
-        f_in = None
+    r = 0
+    all_train_tokens = None
+    while r < n_rounds:
+        # Compute proposal
+        if r == 0:
+            # Sample theta_local from prior with n=1
+            if f_in_fn is not None:
+                rng, key_f_in = jax.random.split(rng)
+                f_in = f_in_fn(key_f_in, n_samples_per_round, *f_in_args)
+            else:
+                f_in = None
 
-    theta = prior_fn(
-        key_prior,
-        1,
-        n_samples_per_round,
-        f_in
-    )
-
-    # Simulate observations
-    y = simulator_fn(key_sim, theta, 1, f_in)
-
-    # Create training tokens with global labeller
-    train_params_tokens = Tokens.from_pytree(
-        y,
-        labeller=labeller,
-        sample_ndims=1,
-        independence=independence,
-        functional_inputs=f_in
-    )
-    train_context_tokens = Tokens.from_pytree(
-        theta,
-        labeller=labeller,
-        sample_ndims=1,
-        independence=independence,
-        functional_inputs=f_in
-    )
-
-    # Create validation tokens
-    rng, key_val_prior = jax.random.split(rng)
-    rng, key_val_sim = jax.random.split(rng)
-    if f_in_fn is not None:
-        rng, key_f_in = jax.random.split(rng)
-        val_f_in = f_in_fn(key_f_in, n_val_samples, *f_in_args)
-    else:
-        val_f_in = None
-
-    val_theta = prior_fn(
-        key_val_prior,
-        1,
-        n_val_samples,
-        val_f_in
-    )
-    val_y = simulator_fn(
-        key_val_sim,
-        val_theta,
-        1,
-        val_f_in
-    )
-    val_params_tokens = Tokens.from_pytree(
-        val_y,
-        labeller=labeller,
-        sample_ndims=1,
-        independence=independence,
-        functional_inputs=val_f_in
-    )
-    val_context_tokens = Tokens.from_pytree(
-        val_theta,
-        labeller=labeller,
-        sample_ndims=1,
-        independence=independence,
-        functional_inputs=val_f_in
-    )
-    print('fitting to theta')
-
-    # First fit_memory_efficient: p(y|theta) with n=1
-    tfmpe.train()
-    rng, key_fit = jax.random.split(rng)
-    tfmpe, first_losses = fit_memory_efficient(
-        tfmpe=tfmpe,
-        train_params=train_params_tokens,
-        train_context=train_context_tokens,
-        val_params=val_params_tokens,
-        val_context=val_context_tokens,
-        opt=opt,
-        n_iter=n_iter_per_round,
-        batch_size=batch_size,
-        rng=key_fit,
-        patience=20,
-        delta=1e-4
-    )
-    train_loss_local, val_loss_local = first_losses
-    print("train_loss_local", train_loss_local)
-    print("val_loss_local", val_loss_local)
-
-    # Extract globals and expand to n=n_groups
-    if f_in_fn is not None:
-        rng, key_local_f_in, key_val_f_in = jax.random.split(rng, 3)
-        f_in = f_in_fn(
-            key_local_f_in,
-            n_samples_per_round,
-            *f_in_args_global
-        )
-        val_f_in = f_in_fn(
-            key_val_f_in,
-            n_val_samples,
-            *f_in_args_global
-        )
-        f_in_local = {
-            k: v.reshape(
-                (prod(v.shape[:2]), 1) + v.shape[2:]
+            theta = prior_fn(
+                key_prior,
+                1,
+                n_samples_per_round,
+                f_in
             )
-            for k, v in f_in.items()
-            if k not in global_names
-        }
-        f_in_global = {
-            k: jnp.repeat(v, n_groups, 0)
-            for k, v in f_in.items()
-            if k in global_names
-        }
-        f_in_reshaped = {
-            **f_in_global,
-            **f_in_local
-        }
-    else:
-        f_in_reshaped = None
-        val_f_in = None
 
-    theta_global = {k: v for k, v in theta.items() if k in global_names}
-    rng, key_local = jax.random.split(rng)
-    theta_local = local_fn(
-        key_local,
-        theta_global,
-        n_groups,
-        f_in
-    )
-    single_theta_local = jax.tree.map(
-        lambda leaf: leaf.reshape(
-            (prod(leaf.shape[:2]), 1) + leaf.shape[2:]
-        ), # (n_samples, n_groups, n_events, n_batch) -> (n_samples * n_groups, 1, n_events, n_batch)
-        theta_local
-    )
+            # Simulate observations
+            y = simulator_fn(key_sim, theta, 1, f_in)
+        else:
+            rng, key_prop = jax.random.split(rng)
+            theta = truncated_proposal_rejection(
+                key_prop,
+                tfmpe,
+                labeller,
+                independence,
+                obs_f_in,
+                n_samples_per_round,
+                epsilon,
+                y_obs,
+                prior_fn,
+                n_groups,
+                prior_log_prob,
+                prob_transform,
+                n_batch=1_000,
+                n_estimate=1_000,
+            )
+            theta_local = tree.map(
+                lambda leaf: leaf[:, :1],
+                {k: v for k, v in theta.items() if k not in global_names}
+            )
+            theta_global = {
+                k: v
+                for k, v in theta.items()
+                if k in global_names
+            }
+            theta = {**theta_global, **theta_local}
+            f_in = obs_f_in
+            y = simulator_fn(key_sim, theta, 1, obs_f_in)
 
-    single_theta_global = jax.tree.map(
-        lambda leaf: jnp.repeat(leaf, n_groups, 0), # (n_samples, n_events, n_batch) -> (n_samples * n_groups, n_events, n_batch)
-        theta_global
-    )
+        # Learn local likelihood
+        like_train_tokens = Tokens.from_pytree(
+            {**y, **theta},
+            condition=list(theta.keys()),
+            labeller=labeller,
+            sample_ndims=1,
+            independence=independence,
+            functional_inputs=f_in
+        )
 
-    single_theta_n = {**single_theta_global, **single_theta_local}
+        if all_train_tokens is None:
+            all_train_tokens = like_train_tokens
+        else:
+            all_train_tokens = combine_tokens(
+                all_train_tokens,
+                like_train_tokens
+            )
 
-    context_tokens = Tokens.from_pytree(
-        single_theta_n,
-        labeller=labeller,
-        sample_ndims=1,
-        independence=independence,
-        functional_inputs=f_in_reshaped
-    )
+        # Create validation tokens
+        if f_in_fn is not None:
+            rng, key_f_in = jax.random.split(rng)
+            val_f_in = f_in_fn(key_f_in, n_val_samples, *f_in_args)
+        else:
+            val_f_in = None
 
-    # Create param template for sampling with n=n_groups structure
-    y_template = jax.tree.map(
-        lambda leaf: jnp.zeros(
-            (leaf.shape[0] * n_groups, 1) + leaf.shape[2:]
-        ),
-        y
-    )
-    y_template_tokens = Tokens.from_pytree(
-        y_template,
-        labeller=labeller,
-        sample_ndims=1,
-        independence=independence,
-        functional_inputs=f_in_reshaped
-    )
+        rng, key_val_prior = jax.random.split(rng)
+        rng, key_val_sim = jax.random.split(rng)
+        val_theta = prior_fn(
+            key_val_prior,
+            1,
+            n_val_samples,
+            val_f_in
+        )
+        val_y = simulator_fn(
+            key_val_sim,
+            val_theta,
+            1,
+            val_f_in
+        )
 
-    print('sampling y_n')
+        val_tokens = Tokens.from_pytree(
+            {**val_y, **val_theta},
+            condition=list(val_theta.keys()),
+            labeller=labeller,
+            sample_ndims=1,
+            independence=independence,
+            functional_inputs=val_f_in
+        )
+        print('fitting to theta')
 
-    y_n = tfmpe.sample_posterior_batched(
-        context=context_tokens,
-        params=y_template_tokens,
-        batch_size=min(10_000, n_samples_per_round)
-    )
+        # First fit_fast: p(y|theta) with n=1
+        tfmpe.train()
+        rng, key_fit = jax.random.split(rng)
+        tfmpe, first_losses = fit_memory_efficient(
+            tfmpe=tfmpe,
+            train_tokens=like_train_tokens,
+            val_tokens=val_tokens,
+            opt=opt,
+            n_iter=n_iter_per_round,
+            batch_size=batch_size,
+            rng=key_fit,
+            patience=20,
+            delta=1e-5
+        )
+        train_loss_local, val_loss_local = first_losses
+        print("train_loss_local", train_loss_local)
+        print("val_loss_local", val_loss_local)
 
-    # Create training tokens for second fit
-    theta_n = {**theta_global, **theta_local}
+        # Extract globals and expand to n=n_groups
+        if f_in_fn is not None:
+            rng, key_local_f_in, key_val_f_in = jax.random.split(rng, 3)
+            f_in = f_in_fn(
+                key_local_f_in,
+                n_samples_per_round,
+                *f_in_args_global
+            )
+            val_f_in = f_in_fn(
+                key_val_f_in,
+                n_val_samples,
+                *f_in_args_global
+            )
+            f_in_local = {
+                k: v.reshape(
+                    (prod(v.shape[:2]), 1) + v.shape[2:]
+                )
+                for k, v in f_in.items()
+                if k not in global_names
+            }
+            f_in_global = {
+                k: jnp.repeat(v, n_groups, 0)
+                for k, v in f_in.items()
+                if k in global_names
+            }
+            f_in_reshaped = {
+                **f_in_global,
+                **f_in_local
+            }
+        else:
+            f_in_reshaped = None
+            val_f_in = None
 
-    train_params_tokens = Tokens.from_pytree(
-        theta_n,
-        labeller=labeller,
-        sample_ndims=1,
-        independence=independence,
-        functional_inputs=f_in
-    )
-    y_n_reshaped = jax.tree.map(
-        lambda leaf: leaf.reshape(
-            (leaf.shape[0] // n_groups, n_groups) + leaf.shape[2:]
-        ),
-        y_n.decode()
-    )
+        theta_global = {k: v for k, v in theta.items() if k in global_names}
+        rng, key_local = jax.random.split(rng)
+        theta_local, theta_local_f_in = local_fn(
+            key_local,
+            theta_global,
+            n_groups,
+            f_in
+        )
+        single_theta_local = tree.map(
+            lambda leaf: leaf.reshape(
+                (prod(leaf.shape[:2]), 1) + leaf.shape[2:]
+            ), # (n_samples, n_groups, n_events, n_batch) -> (n_samples * n_groups, 1, n_events, n_batch)
+            theta_local
+        )
+        single_theta_global = tree.map(
+            lambda leaf: jnp.repeat(leaf, n_groups, 0), # (n_samples, n_events, n_batch) -> (n_samples * n_groups, n_events, n_batch)
+            theta_global
+        )
 
-    train_context_tokens = Tokens.from_pytree(
-        y_n_reshaped,
-        labeller=labeller,
-        sample_ndims=1,
-        independence=independence,
-        functional_inputs=f_in
-    )
+        single_theta_n = {**single_theta_global, **single_theta_local}
 
-    # Train global posterior
-    # Create validation tokens for second fit
-    rng, key_val_prior = jax.random.split(rng)
-    rng, key_val_sim = jax.random.split(rng)
-    val_theta = prior_fn(
-        key_val_prior,
-        n_groups,
-        n_val_samples,
-        val_f_in
-    )
-    val_y = simulator_fn(
-        key_val_sim,
-        val_theta,
-        n_groups,
-        val_f_in
-    )
+        # Create param template for sampling with n=n_groups structure
+        y_template = tree.map(
+            lambda leaf: jnp.zeros(
+                (leaf.shape[0] * n_groups, 1) + leaf.shape[2:]
+            ),
+            y
+        )
 
-    val_params_tokens = Tokens.from_pytree(
-        val_theta,
-        labeller=labeller,
-        sample_ndims=1,
-        independence=independence,
-        functional_inputs=val_f_in
-    )
-    val_context_tokens = Tokens.from_pytree(
-        val_y,
-        labeller=labeller,
-        sample_ndims=1,
-        independence=independence,
-        functional_inputs=val_f_in
-    )
+        tokens, decoder = Tokens.from_pytree(
+            {**y_template, **single_theta_n},
+            condition=list(single_theta_n.keys()),
+            labeller=labeller,
+            sample_ndims=1,
+            independence=independence,
+            functional_inputs=f_in_reshaped,
+            return_decoder=True
+        )
 
-    # Second fit_memory_efficient (back to training mode)
-    tfmpe.train()
-    rng, key_fit = jax.random.split(rng)
-    print('fit_memory_efficient')
-    tfmpe, second_losses = fit_memory_efficient(
-        tfmpe=tfmpe,
-        train_params=train_params_tokens,
-        train_context=train_context_tokens,
-        val_params=val_params_tokens,
-        val_context=val_context_tokens,
-        opt=opt,
-        n_iter=n_iter_per_round,
-        batch_size=batch_size,
-        rng=key_fit,
-        patience=20,
-        delta=1e-4
-    )
-    train_loss_global, val_loss_global = second_losses
+        print('sampling y_n')
 
-    # Append 4-tuple of losses
-    all_losses.append((
-        train_loss_local,
-        val_loss_local,
-        train_loss_global,
-        val_loss_global,
-    ))
+        y_n = tfmpe.sample_posterior(tokens)
+
+        # Create training tokens for second fit
+        theta_n = {**theta_global, **theta_local}
+        if theta_global_f_in is not None:
+            theta_n_f_in = {**theta_global_f_in, **theta_local_f_in}
+        else:
+            theta_n_f_in = None
+        
+        decoded_y_n = decoder(y_n)
+        decoded_y_n = {k: v for k, v in decoded_y_n.items() if k in y.keys()}
+        y_n_reshaped = tree.map(
+            lambda leaf: leaf.reshape(
+                (leaf.shape[0] // n_groups, n_groups) + leaf.shape[2:]
+            ),
+            decoded_y_n
+        )
+        if y_f_in is not None:
+            y_n_f_in = tree.map(
+                lambda f_in, y: jnp.broadcast_to(f_in, y.shape),
+                y_f_in,
+                y_n_reshaped
+            )
+        else:
+            y_n_f_in = None
+
+        if y_n_f_in is not None:
+            f_in = {
+                **y_n_f_in,
+                **theta_n_f_in
+            }
+        else:
+            f_in = None
+
+        global_train_tokens = Tokens.from_pytree(
+            {**theta_n, **y_n_reshaped},
+            condition=list(y_n_reshaped.keys()),
+            labeller=labeller,
+            sample_ndims=1,
+            independence=independence,
+            functional_inputs=f_in
+        )
+
+        all_train_tokens = combine_tokens(
+            like_train_tokens,
+            global_train_tokens
+        )
+
+        # Train global posterior
+        # Create validation tokens for second fit
+        rng, key_val_prior = jax.random.split(rng)
+        rng, key_val_sim = jax.random.split(rng)
+        val_theta, val_theta_f_in = prior_fn(
+            key_val_prior,
+            n=n_groups,
+            n_samples=n_val_samples,
+        )
+        val_y, val_y_f_in = simulator_fn(
+            key_val_sim,
+            val_theta,
+            n=n_groups
+        )
+        if val_y_f_in is not None:
+            val_f_in = {**val_theta_f_in, **val_y_f_in}
+        else:
+            val_f_in = None
+
+        val_tokens = Tokens.from_pytree(
+            {**val_theta, **val_y},
+            condition=list(val_y.keys()),
+            labeller=labeller,
+            sample_ndims=1,
+            independence=independence,
+            functional_inputs=val_f_in
+        )
+
+        # Second fit_fast (back to training mode)
+        tfmpe.train()
+        rng, key_fit = jax.random.split(rng)
+        print('fit_fast')
+        tfmpe, second_losses = fit_fast(
+            tfmpe=tfmpe,
+            train_tokens=all_train_tokens,
+            val_tokens=val_tokens,
+            opt=opt,
+            n_iter=n_iter_per_round,
+            batch_size=batch_size,
+            rng=key_fit,
+        )
+        train_loss_global, val_loss_global = second_losses
+
+        # Append 4-tuple of losses
+        all_losses.append((
+            train_loss_local,
+            val_loss_local,
+            train_loss_global,
+            val_loss_global,
+        ))
+
+        r += 1
 
     return tfmpe, all_losses
 

@@ -5,7 +5,6 @@ import pytest
 
 from tfmpe.preprocessing.utils import Independence, Labeller
 
-
 @pytest.fixture
 def simple_pytree():
     """Simple 2-level hierarchical structure."""

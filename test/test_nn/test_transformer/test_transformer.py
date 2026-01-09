@@ -5,25 +5,21 @@ import jax.numpy as jnp
 from flax import nnx
 
 from tfmpe.preprocessing import Tokens, Independence, Labeller
-from tfmpe.preprocessing.masks import build_cross_attention_mask
+from tfmpe.nn.transformer import Transformer
 from tfmpe.nn.transformer.config import TransformerConfig
-
 
 class TestTransformerInit:
     """Tests for Transformer initialization."""
 
     def test_init_deduces_params_from_tokens(
         self,
-        param_tokens: Tokens,
+        simple_tokens: Tokens,
     ) -> None:
         """Test that Transformer.__init__ deduces all params from
         Tokens."""
-        from tfmpe.nn.transformer import Transformer
-
         config = TransformerConfig(
             latent_dim=128,
             n_encoder=2,
-            n_decoder=2,
             n_heads=8,
             n_ff=2,
             label_dim=32,
@@ -37,7 +33,7 @@ class TestTransformerInit:
         # functional_inputs_dim from tokens
         transformer = Transformer(
             config=config,
-            tokens=param_tokens,
+            tokens=simple_tokens,
             rngs=rngs,
         )
 
@@ -45,15 +41,12 @@ class TestTransformerInit:
 
     def test_init_accepts_config_dataclass(
         self,
-        param_tokens: Tokens,
+        simple_tokens: Tokens,
     ) -> None:
         """Test that Transformer.__init__ accepts config dataclass."""
-        from tfmpe.nn.transformer import Transformer
-
         config = TransformerConfig(
             latent_dim=128,
             n_encoder=2,
-            n_decoder=2,
             n_heads=8,
             n_ff=2,
             label_dim=32,
@@ -66,7 +59,7 @@ class TestTransformerInit:
         # Should accept config as primary parameter
         transformer = Transformer(
             config=config,
-            tokens=param_tokens,
+            tokens=simple_tokens,
             rngs=rngs,
         )
 
@@ -78,17 +71,13 @@ class TestTransformerForwardPass:
 
     def test_forward_pass_output_shape(
         self,
-        param_tokens: Tokens,
-        context_tokens: Tokens,
+        simple_tokens: Tokens,
     ) -> None:
         """Test forward pass output shape matches input param
         shape."""
-        from tfmpe.nn.transformer import Transformer
-
         config = TransformerConfig(
             latent_dim=64,
             n_encoder=2,
-            n_decoder=2,
             n_heads=4,
             n_ff=2,
             label_dim=16,
@@ -100,7 +89,7 @@ class TestTransformerForwardPass:
 
         transformer = Transformer(
             config=config,
-            tokens=param_tokens,
+            tokens=simple_tokens,
             rngs=rngs,
         )
 
@@ -109,13 +98,11 @@ class TestTransformerForwardPass:
 
         # Forward pass using __call__
         output = transformer(
-            context=context_tokens,
-            params=param_tokens,
+            tokens=simple_tokens,
             time=time,
         )
 
-        # Expected shape from simple_pytree: theta is (2, 1)
-        expected_shape = (2, 1)
+        expected_shape = (1, 3, 1)
         assert output.shape == expected_shape, (
             f"Expected shape {expected_shape}, got {output.shape}"
         )
@@ -134,35 +121,26 @@ class TestTransformerForwardPass:
     ) -> None:
         """Test forward pass with various token and latent
         dimensions."""
-        from tfmpe.nn.transformer import Transformer
-
         # Create labeller for this test
         labeller = Labeller(label_map={'context': 0, 'param': 1})
 
         # Create context and param tokens
-        context_data = {'context': jnp.ones((2, 1))}
-        param_data = {'param': jnp.ones((n_param_tokens, 1))}
+        data = {
+            'context': jnp.ones((1, 2, 1)),
+            'param': jnp.ones((1, n_param_tokens, 1))
+        }
 
-        context_tokens = Tokens.from_pytree(
-            context_data,
+        tokens = Tokens.from_pytree(
+            data,
             labeller=labeller,
+            condition=['context'],
             independence=Independence(local=['context']),
-            sample_ndims=0,
-            batch_ndims={'context': 1},
-        )
-
-        param_tokens = Tokens.from_pytree(
-            param_data,
-            labeller=labeller,
-            independence=Independence(local=['param']),
-            sample_ndims=0,
-            batch_ndims={'param': 1},
+            sample_ndims=1,
         )
 
         config = TransformerConfig(
             latent_dim=latent_dim,
             n_encoder=2,
-            n_decoder=2,
             n_heads=min(4, latent_dim // 16),
             n_ff=2,
             label_dim=16,
@@ -172,20 +150,19 @@ class TestTransformerForwardPass:
 
         rngs = nnx.Rngs(0)
         transformer = Transformer(
-            config=config,
-            tokens=param_tokens,
+            config,
+            tokens=tokens,
             rngs=rngs,
         )
 
         time = jnp.array(0.5)
         output = transformer(
-            context=context_tokens,
-            params=param_tokens,
+            tokens=tokens,
             time=time,
         )
 
         # Expected shape: param is (n_param_tokens, 1)
-        expected_shape = (n_param_tokens, 1)
+        expected_shape = (1, n_param_tokens, 1)
         assert output.shape == expected_shape
 
 
@@ -194,16 +171,12 @@ class TestTransformerEncode:
 
     def test_encode_method_output_shape(
         self,
-        param_tokens: Tokens,
-        context_tokens: Tokens,
+        simple_tokens: Tokens,
     ) -> None:
         """Test encode method returns correct shape."""
-        from tfmpe.nn.transformer import Transformer
-
         config = TransformerConfig(
             latent_dim=64,
             n_encoder=2,
-            n_decoder=2,
             n_heads=4,
             n_ff=2,
             label_dim=16,
@@ -215,7 +188,7 @@ class TestTransformerEncode:
 
         transformer = Transformer(
             config=config,
-            tokens=param_tokens,
+            tokens=simple_tokens,
             rngs=rngs,
         )
 
@@ -223,70 +196,13 @@ class TestTransformerEncode:
 
         # Encode context tokens
         encoded = transformer.encode(
-            tokens=context_tokens,
+            tokens=simple_tokens,
             time=time,
         )
 
         # Expected shape: (3 tokens total for mu + obs, latent_dim)
-        expected_shape = (3, config.latent_dim)
+        expected_shape = (1, 3, config.latent_dim)
         assert encoded.shape == expected_shape
-
-
-class TestTransformerDecode:
-    """Tests for Transformer.decode method."""
-
-    def test_decode_method_output_shape(
-        self,
-        param_tokens: Tokens,
-        context_tokens: Tokens,
-    ) -> None:
-        """Test decode method output shape."""
-        from tfmpe.nn.transformer import Transformer
-
-        config = TransformerConfig(
-            latent_dim=64,
-            n_encoder=2,
-            n_decoder=2,
-            n_heads=4,
-            n_ff=2,
-            label_dim=16,
-            index_out_dim=32,
-            dropout=0.1,
-        )
-
-        rngs = nnx.Rngs(0)
-
-        transformer = Transformer(
-            config=config,
-            tokens=param_tokens,
-            rngs=rngs,
-        )
-
-        time = jnp.array(0.5)
-
-        # Encode context
-        encoded_context = transformer.encode(
-            tokens=context_tokens,
-            time=time,
-        )
-
-        # Decode parameters
-        cross_mask = build_cross_attention_mask(
-            param_tokens.slices,
-            context_tokens.slices,
-            param_tokens.independence or Independence(),
-        )
-        output = transformer.decode(
-            tokens=param_tokens,
-            encoded_context=encoded_context,
-            time=time,
-            cross_attention_mask=cross_mask,
-        )
-
-        # Expected shape: theta is (2, 1)
-        expected_shape = (2, 1)
-        assert output.shape == expected_shape
-
 
 class TestTransformerSampleDimensions:
     """Tests for Transformer with multiple sample dimensions."""
@@ -294,32 +210,25 @@ class TestTransformerSampleDimensions:
     def test_sample_same_sample_dimensions(self) -> None:
         """Test __call__ with same sample dimensions for both
         tokens."""
-        from tfmpe.nn.transformer import Transformer
-
         # Create labeller for this test
         labeller = Labeller(label_map={'context': 0, 'param': 1})
 
         # Create context and param tokens
-        context_tokens = Tokens.from_pytree(
-            {'context': jnp.ones((2, 4, 3, 1))},
+        tokens = Tokens.from_pytree(
+            {
+                'param': jnp.ones((2, 4, 5, 1)),
+                'context': jnp.ones((2, 4, 3, 1))
+            },
+            condition=['context'],
             labeller=labeller,
             independence=Independence(local=['context']),
             sample_ndims=2,
             batch_ndims={'context': 1},
         )
 
-        param_tokens = Tokens.from_pytree(
-            {'param': jnp.ones((2, 4, 5, 1))},
-            labeller=labeller,
-            independence=Independence(local=['param']),
-            sample_ndims=2,
-            batch_ndims={'param': 1},
-        )
-
         config = TransformerConfig(
             latent_dim=64,
             n_encoder=2,
-            n_decoder=2,
             n_heads=4,
             n_ff=2,
             label_dim=16,
@@ -330,135 +239,17 @@ class TestTransformerSampleDimensions:
         rngs = nnx.Rngs(0)
         transformer = Transformer(
             config=config,
-            tokens=param_tokens,
+            tokens=tokens,
             rngs=rngs,
         )
 
         time = jnp.ones((2, 4))
 
         output = transformer(
-            context=context_tokens,
-            params=param_tokens,
+            tokens=tokens,
             time=time,
         )
 
         # Expected shape: param is (2, 4, 5, 1)
         expected_shape = (2, 4, 5, 1)
-        assert output.shape == expected_shape
-
-    def test_single_context_sample_with_tokens(self) -> None:
-        """Test __call__ with broadcast from (1,) sample_shape."""
-        from tfmpe.nn.transformer import Transformer
-
-        # Create context tokens with sample_shape=(1,)
-        context_pytree = {
-            'context': jnp.ones((1, 3, 1)),
-        }
-        context_independence = Independence()
-        context_tokens = Tokens.from_pytree(
-            context_pytree,
-            independence=context_independence,
-            sample_ndims=1,
-            batch_ndims={'context': 1},
-        )
-
-        # Create param tokens with sample_shape=(4,)
-        param_pytree = {
-            'param': jnp.ones((4, 5, 1)),
-        }
-        param_independence = Independence()
-        param_tokens = Tokens.from_pytree(
-            param_pytree,
-            independence=param_independence,
-            sample_ndims=1,
-            batch_ndims={'param': 1},
-        )
-
-        config = TransformerConfig(
-            latent_dim=64,
-            n_encoder=2,
-            n_decoder=2,
-            n_heads=4,
-            n_ff=2,
-            label_dim=16,
-            index_out_dim=32,
-            dropout=0.1,
-        )
-
-        rngs = nnx.Rngs(0)
-        transformer = Transformer(
-            config=config,
-            tokens=param_tokens,
-            rngs=rngs,
-        )
-
-        time = jnp.ones((4,))
-
-        output = transformer(
-            context=context_tokens,
-            params=param_tokens,
-            time=time,
-        )
-
-        # Expected shape: param is (4, 5, 1)
-        expected_shape = (4, 5, 1)
-        assert output.shape == expected_shape
-
-    def test_single_context_sample_with_tokenviews(self) -> None:
-        """Test __call__ with sliced Tokens and broadcast."""
-        from tfmpe.nn.transformer import Transformer
-
-        # Create a full tokens object with mixed sample shapes
-        # We'll create separate tokens and use views
-        context_pytree = {
-            'context': jnp.ones((1, 3, 1)),
-        }
-        context_independence = Independence()
-        context_tokens = Tokens.from_pytree(
-            context_pytree,
-            independence=context_independence,
-            sample_ndims=1,
-            batch_ndims={'context': 1},
-        )
-
-        param_pytree = {
-            'param': jnp.ones((4, 5, 1)),
-        }
-        param_independence = Independence()
-        param_tokens = Tokens.from_pytree(
-            param_pytree,
-            independence=param_independence,
-            sample_ndims=1,
-            batch_ndims={'param': 1},
-        )
-
-
-        config = TransformerConfig(
-            latent_dim=64,
-            n_encoder=2,
-            n_decoder=2,
-            n_heads=4,
-            n_ff=2,
-            label_dim=16,
-            index_out_dim=32,
-            dropout=0.1,
-        )
-
-        rngs = nnx.Rngs(0)
-        transformer = Transformer(
-            config=config,
-            tokens=param_tokens,
-            rngs=rngs,
-        )
-
-        time = jnp.ones((4,))
-
-        output = transformer(
-            context=context_tokens,
-            params=param_tokens,
-            time=time,
-        )
-
-        # Expected shape: param is (4, 5, 1)
-        expected_shape = (4, 5, 1)
         assert output.shape == expected_shape

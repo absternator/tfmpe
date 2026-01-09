@@ -98,6 +98,7 @@ def test_from_pytree_data_shape(simple_pytree, simple_independence):
     """Test that data array has correct shape."""
     tokens = Tokens.from_pytree(
         simple_pytree,
+        condition=['obs'],
         independence=simple_independence,
         sample_ndims=0,
         batch_ndims={'mu': 1, 'theta': 1, 'obs': 1}
@@ -112,6 +113,7 @@ def test_from_pytree_labels_shape(simple_pytree, simple_independence):
     """Test that labels have correct shape and values."""
     tokens = Tokens.from_pytree(
         simple_pytree,
+        condition=['obs'],
         independence=simple_independence,
         sample_ndims=0,
         batch_ndims={'mu': 1, 'theta': 1, 'obs': 1}
@@ -144,6 +146,7 @@ def test_from_pytree_labels_with_sample_dims():
 
     tokens = Tokens.from_pytree(
         pytree,
+        condition=[],
         independence=Independence(),
         sample_ndims=1,
         batch_ndims={'a': 1, 'b': 1}
@@ -168,6 +171,7 @@ def test_from_pytree_mask_shapes(simple_pytree, simple_independence):
     """Test that masks have correct shapes."""
     tokens = Tokens.from_pytree(
         simple_pytree,
+        condition=['obs'],
         independence=simple_independence,
         sample_ndims=0,
         batch_ndims={'mu': 1, 'theta': 1, 'obs': 1}
@@ -181,15 +185,17 @@ def test_from_pytree_mask_shapes(simple_pytree, simple_independence):
 
 
 def test_decode_round_trip(simple_pytree, simple_independence):
-    """Test that decode() recovers original PyTree."""
-    tokens = Tokens.from_pytree(
+    """Test that decoder recovers original PyTree."""
+    tokens, decoder = Tokens.from_pytree(
         simple_pytree,
+        condition=['obs'],
         independence=simple_independence,
         sample_ndims=0,
-        batch_ndims={'mu': 1, 'theta': 1, 'obs': 1}
+        batch_ndims={'mu': 1, 'theta': 1, 'obs': 1},
+        return_decoder=True
     )
 
-    reconstructed = tokens.decode()
+    reconstructed = decoder(tokens)
 
     # Check keys match
     assert set(reconstructed.keys()) == set(simple_pytree.keys())
@@ -204,12 +210,14 @@ def test_decode_round_trip(simple_pytree, simple_independence):
 
 
 def test_decode_after_modification(simple_pytree, simple_independence):
-    """Test decode() after modifying different keys."""
-    tokens = Tokens.from_pytree(
+    """Test decoder after modifying different keys."""
+    tokens, decoder = Tokens.from_pytree(
         simple_pytree,
+        condition=['obs'],
         independence=simple_independence,
         sample_ndims=0,
-        batch_ndims={'mu': 1, 'theta': 1, 'obs': 1}
+        batch_ndims={'mu': 1, 'theta': 1, 'obs': 1},
+        return_decoder=True
     )
 
     # Modify different keys with different coefficients
@@ -227,7 +235,18 @@ def test_decode_after_modification(simple_pytree, simple_independence):
         modified_data[4:7, :] * 0.5
     )
 
-    reconstructed = tokens.decode(modified_data)
+    # Create modified tokens with new data
+    modified_tokens = Tokens(
+        data=modified_data,
+        labels=tokens.labels,
+        position=tokens.position,
+        condition=tokens.condition,
+        self_attention_mask=tokens.self_attention_mask,
+        padding_mask=tokens.padding_mask,
+        functional_inputs=tokens.functional_inputs
+    )
+
+    reconstructed = decoder(modified_tokens)
 
     # Check that values have correct coefficients applied
     assert jnp.allclose(reconstructed['mu'], simple_pytree['mu'] * 10.0)
@@ -235,39 +254,6 @@ def test_decode_after_modification(simple_pytree, simple_independence):
     assert jnp.allclose(reconstructed['obs'], simple_pytree['obs'] * 0.5)
 
 
-def test_decode_keys_subset(simple_pytree, simple_independence):
-    """Test decode_keys() with subset of keys."""
-    tokens = Tokens.from_pytree(
-        simple_pytree,
-        independence=simple_independence,
-        sample_ndims=0,
-        batch_ndims={'mu': 1, 'theta': 1, 'obs': 1}
-    )
-
-    # Decode only mu and obs
-    subset = tokens.decode_keys(tokens.data, ['mu', 'obs'])
-
-    # Check only requested keys present
-    assert set(subset.keys()) == {'mu', 'obs'}
-
-    # Check values match original
-    assert jnp.allclose(subset['mu'], simple_pytree['mu'])
-    assert jnp.allclose(subset['obs'], simple_pytree['obs'])
-
-
-def test_decode_keys_single_key(simple_pytree, simple_independence):
-    """Test decode_keys() with single key."""
-    tokens = Tokens.from_pytree(
-        simple_pytree,
-        independence=simple_independence,
-        sample_ndims=0,
-        batch_ndims={'mu': 1, 'theta': 1, 'obs': 1}
-    )
-
-    subset = tokens.decode_keys(tokens.data, ['theta'])
-
-    assert set(subset.keys()) == {'theta'}
-    assert jnp.allclose(subset['theta'], simple_pytree['theta'])
 
 
 def test_from_pytree_with_functional_inputs(
@@ -284,6 +270,7 @@ def test_from_pytree_with_functional_inputs(
 
     tokens = Tokens.from_pytree(
         simple_pytree,
+        condition=['obs'],
         independence=simple_independence,
         functional_inputs=functional_inputs,
         sample_ndims=0,
@@ -311,6 +298,7 @@ def test_from_pytree_functional_inputs_with_sample_dims():
 
     tokens = Tokens.from_pytree(
         pytree,
+        condition=[],
         independence=Independence(),
         functional_inputs=functional_inputs,
         sample_ndims=1,
@@ -323,18 +311,3 @@ def test_from_pytree_functional_inputs_with_sample_dims():
     assert tokens.functional_inputs.shape == tokens.data.shape
 
 
-def test_key_order_matches_slices(simple_pytree, simple_independence):
-    """Test that key_order matches the order of slices."""
-    tokens = Tokens.from_pytree(
-        simple_pytree,
-        independence=simple_independence,
-        sample_ndims=0,
-        batch_ndims={'mu': 1, 'theta': 1, 'obs': 1}
-    )
-
-    # Check all keys present
-    assert set(tokens.key_order) == set(simple_pytree.keys())
-
-    # Check offsets are in order
-    offsets = [tokens.slices[k].offset for k in tokens.key_order]
-    assert offsets == sorted(offsets)

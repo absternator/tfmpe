@@ -22,6 +22,7 @@ from tfmpe.preprocessing.generator import TokenGenerator
 from tfmpe.preprocessing.utils import Independence, Labeller
 from tfmpe.nn.transformer import Transformer, TransformerConfig
 from jaxtyping import PRNGKeyArray
+from typing import Tuple, Optional
 
 
 def create_hierarchical_gaussian_data(
@@ -334,7 +335,7 @@ class TestE2ETrainingBottomUp:
         """
         def _prior_fn(
             rng: PRNGKeyArray, n: int, n_samples: int = 10
-        ) -> dict:
+        ) -> Tuple[dict, Optional[dict]]:
             k1, k2 = jax.random.split(rng)
 
             # sigma: shape (n_samples, 1, 1)
@@ -347,7 +348,7 @@ class TestE2ETrainingBottomUp:
             mu = jax.random.normal(k2, (n_samples, n))
             mu = mu[..., None]
 
-            return {'sigma': sigma, 'mu': mu}
+            return {'sigma': sigma, 'mu': mu}, None
 
         return _prior_fn
 
@@ -365,7 +366,7 @@ class TestE2ETrainingBottomUp:
             rng: PRNGKeyArray,
             params_dict: dict,
             n: int,
-        ) -> dict:
+        ) -> Tuple[dict, Optional[dict]]:
             sigma = params_dict['sigma']
             mu = params_dict['mu']
             n_samples = sigma.shape[0]
@@ -383,7 +384,7 @@ class TestE2ETrainingBottomUp:
             # Add batch dimension: (n_samples, n, n_obs, 1)
             y = y[..., None]
 
-            return {'y': y}
+            return {'y': y}, None
 
         return _simulator_fn
 
@@ -398,7 +399,7 @@ class TestE2ETrainingBottomUp:
             rng: PRNGKeyArray,
             global_samples: dict,
             n: int,
-        ) -> dict:
+        ) -> Tuple[dict, dict]:
             """Sample local parameters.
 
             Parameters
@@ -417,7 +418,7 @@ class TestE2ETrainingBottomUp:
             """
             n_samples = global_samples['sigma'].shape[0]
             mu = jax.random.normal(rng, (n_samples, n, 1))
-            return {'mu': mu}
+            return {'mu': mu}, None
 
         return _local_fn
 
@@ -427,16 +428,18 @@ class TestE2ETrainingBottomUp:
         return Labeller.for_keys(['sigma', 'mu', 'y'])
 
     @pytest.fixture
-    def tfmpe_instance(self, prior_fn, labeller) -> TFMPE:
+    def tfmpe_instance(self, prior_fn, simulator_fn, labeller) -> TFMPE:
         """TFMPE with Transformer vector field."""
         # Generate training data using prior_fn/simulator_fn
         rng = jax.random.PRNGKey(42)
         rng, key = jax.random.split(rng)
-        train_params = prior_fn(key, n=10, n_samples=10)
+        train_params, _ = prior_fn(key, n=10, n_samples=10)
+        context_params, _ = simulator_fn(key, train_params, n=10)
 
         # Convert to Tokens
         train_params_tokens = Tokens.from_pytree(
-            train_params,
+            {**train_params, **context_params},
+            condition=list(context_params.keys()),
             sample_ndims=1,
             labeller=labeller
         )
@@ -444,7 +447,6 @@ class TestE2ETrainingBottomUp:
         config = TransformerConfig(
             latent_dim=16,
             n_encoder=1,
-            n_decoder=1,
             n_heads=1,
             n_ff=2,
         )
@@ -493,9 +495,9 @@ class TestE2ETrainingBottomUp:
         # Generate y_obs using simulator_fn with full n_groups
         rng = jax.random.PRNGKey(42)
         rng, key = jax.random.split(rng)
-        params = prior_fn(key, n=self.n_groups, n_samples=1)
+        params, _ = prior_fn(key, n=self.n_groups, n_samples=1)
         rng, key = jax.random.split(rng)
-        y_obs = simulator_fn(key, params, n=self.n_groups)
+        y_obs, _ = simulator_fn(key, params, n=self.n_groups)
 
         optimizer = optax.adam(learning_rate=1e-3)
         opt = nnx.Optimizer(tfmpe_instance, optimizer, wrt=nnx.Param)

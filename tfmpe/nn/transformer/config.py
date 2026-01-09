@@ -20,8 +20,6 @@ class TransformerConfig:
         Hidden dimension size for transformer layers
     n_encoder : int
         Number of encoder transformer blocks
-    n_decoder : int
-        Number of decoder transformer blocks
     n_heads : int
         Number of attention heads in multi-head attention
     n_ff : int
@@ -44,9 +42,8 @@ class TransformerConfig:
     """
 
     latent_dim: int = 128
-    n_encoder: int = 4
-    n_decoder: int = 4
-    n_heads: int = 8
+    n_encoder: int = 2
+    n_heads: int = 4
     n_ff: int = 2
     label_dim: int = 32
     index_out_dim: int = 64

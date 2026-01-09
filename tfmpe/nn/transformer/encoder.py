@@ -8,7 +8,6 @@ from flax import nnx
 
 from .config import TransformerConfig
 
-
 class FFLayer(nnx.Module):
     """Single feedforward layer with linear, dropout, and activation.
 
@@ -228,7 +227,8 @@ class EncoderBlock(nnx.Module):
         """
         # Self-attention with residual and norm
         if mask is not None:
-            mask = mask[None, None,...]
+            mask = jnp.expand_dims(mask, -3)
+            
         attn_out = self.attention(
             x, x, x, mask=mask, deterministic=deterministic
         )
@@ -241,7 +241,6 @@ class EncoderBlock(nnx.Module):
         x = self.ff_norm(x)
 
         return x
-
 
 class DecoderBlock(nnx.Module):
     """Cross-attention transformer decoder block.

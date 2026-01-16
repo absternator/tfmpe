@@ -227,6 +227,8 @@ class EncoderBlock(nnx.Module):
             Output array of shape (..., latent_dim)
         """
         # Self-attention with residual and norm
+        if mask is not None:
+            mask = mask[None, None,...]
         attn_out = self.attention(
             x, x, x, mask=mask, deterministic=deterministic
         )
@@ -330,6 +332,8 @@ class DecoderBlock(nnx.Module):
             Output array of shape (..., n_q, latent_dim)
         """
         # Cross-attention with residual and norm
+        if mask is not None:
+            mask = mask[None, None,...]
         attn_out = self.attention(
             x, context, context, mask=mask, deterministic=deterministic
         )

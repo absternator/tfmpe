@@ -499,9 +499,10 @@ def fit_bottom_up(
 
     print('sampling y_n')
 
-    y_n = tfmpe.sample_posterior(
+    y_n = tfmpe.sample_posterior_batched(
         context=context_tokens,
         params=y_template_tokens,
+        batch_size=min(10_000, n_samples_per_round)
     )
 
     # Create training tokens for second fit

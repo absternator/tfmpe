@@ -5,6 +5,7 @@ from typing import Optional, Protocol
 import diffrax
 import jax
 import jax.numpy as jnp
+import dataclasses
 from flax import nnx
 from jaxtyping import Array
 
@@ -208,6 +209,42 @@ class TFMPE(nnx.Module):
                 f"Got rtol={self.ode_kwargs['rtol']}, "
                 f"atol={self.ode_kwargs['atol']}"
             )
+
+    def sample_posterior_batched(
+        self,
+        context: Tokens,
+        params: Tokens,
+        batch_size: int
+    ) -> Tokens:
+        samples = []
+        target = params.sample_shape[0]
+        def process_batch(i) -> Tokens:
+            batch_context = dataclasses.replace(
+                context,
+                data = context.data[i:i+batch_size],
+                labels = context.labels[i:i+batch_size]
+            )
+            batch_params= dataclasses.replace(
+                params,
+                data = params.data[i:i+batch_size],
+                labels = params.labels[i:i+batch_size]
+            )
+            return self.sample_posterior(
+                batch_context,
+                batch_params
+            )
+
+        samples = [
+            process_batch(i)
+            for i
+            in range(0, target, batch_size)
+        ]
+
+        return dataclasses.replace(
+            params,
+            data=jnp.concatenate([s.data for s in samples]),
+            labels=jnp.concatenate([s.labels for s in samples])
+        )
 
     def sample_posterior(
         self,

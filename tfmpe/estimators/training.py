@@ -15,7 +15,7 @@ from jaxtyping import Array, PRNGKeyArray, PyTree
 from math import prod
 
 from .tfmpe import TFMPE
-from .proposals import truncated_proposal_rejection
+from .proposals import truncated_proposal_sir
 from ..preprocessing.generator import TokenGenerator
 from ..preprocessing.tokens import Tokens
 from ..preprocessing.utils import Independence, Labeller
@@ -532,7 +532,7 @@ def fit_bottom_up(
             y = simulator_fn(key_sim, theta, 1, f_in)
         else:
             rng, key_prop = jax.random.split(rng)
-            theta = truncated_proposal_rejection(
+            theta = truncated_proposal_sir(
                 key_prop,
                 tfmpe,
                 labeller,

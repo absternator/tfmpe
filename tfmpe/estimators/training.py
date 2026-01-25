@@ -428,14 +428,14 @@ def fit_bottom_up(
         labeller=labeller,
         sample_ndims=1,
         independence=independence,
-        functional_inputs=f_in
+        functional_inputs=val_f_in
     )
     val_context_tokens = Tokens.from_pytree(
         val_theta,
         labeller=labeller,
         sample_ndims=1,
         independence=independence,
-        functional_inputs=f_in
+        functional_inputs=val_f_in
     )
     print('fitting to theta')
 
@@ -470,17 +470,17 @@ def fit_bottom_up(
             n_val_samples,
             *f_in_args_global
         )
-        f_in_global = {
+        f_in_local = {
             k: v.reshape(
                 (prod(v.shape[:2]), 1) + v.shape[2:]
             )
             for k, v in f_in.items()
-            if k in global_names
+            if k not in global_names
         }
-        f_in_local = {
+        f_in_global = {
             k: jnp.repeat(v, n_groups, 0)
             for k, v in f_in.items()
-            if k not in global_names
+            if k in global_names
         }
         f_in_reshaped = {
             **f_in_global,
@@ -590,14 +590,14 @@ def fit_bottom_up(
         labeller=labeller,
         sample_ndims=1,
         independence=independence,
-        functional_inputs=f_in
+        functional_inputs=val_f_in
     )
     val_context_tokens = Tokens.from_pytree(
         val_y,
         labeller=labeller,
         sample_ndims=1,
         independence=independence,
-        functional_inputs=f_in
+        functional_inputs=val_f_in
     )
 
     # Second fit_fast (back to training mode)

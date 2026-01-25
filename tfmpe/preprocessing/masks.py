@@ -300,7 +300,7 @@ def build_self_attention_mask(
                         mask_np[offA+a, offB+b] = 1
                         mask_np[offB+b, offA+a] = 1
 
-    return jnp.array(mask_np, dtype=jnp.float32)
+    return jnp.array(mask_np, dtype=float)
 
 
 def build_cross_attention_mask(
@@ -434,7 +434,7 @@ def build_cross_attention_mask(
                         for b in b_indices:
                             mask_np[q_off+a, k_off+b] = 1
 
-    return jnp.array(mask_np, dtype=jnp.float32)
+    return jnp.array(mask_np, dtype=float)
 
 
 def build_padding_mask(

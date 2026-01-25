@@ -189,13 +189,13 @@ class EncoderBlock(nnx.Module):
         )
         self.att_norm = nnx.LayerNorm(
             num_features=latent_dim,
-            dtype=jnp.float32,
+            dtype=float,
             rngs=rngs,
         )
         self.mlp = MLP(config=config, rngs=rngs)
         self.ff_norm = nnx.LayerNorm(
             num_features=latent_dim,
-            dtype=jnp.float32,
+            dtype=float,
             rngs=rngs,
         )
 
@@ -291,13 +291,13 @@ class DecoderBlock(nnx.Module):
         )
         self.att_norm = nnx.LayerNorm(
             num_features=latent_dim,
-            dtype=jnp.float32,
+            dtype=float,
             rngs=rngs,
         )
         self.mlp = MLP(config=config, rngs=rngs)
         self.ff_norm = nnx.LayerNorm(
             num_features=latent_dim,
-            dtype=jnp.float32,
+            dtype=float,
             rngs=rngs,
         )
 

@@ -219,15 +219,25 @@ class TFMPE(nnx.Module):
         samples = []
         target = params.sample_shape[0]
         def process_batch(i) -> Tokens:
+            if context.functional_inputs is not None:
+                f_in_context = context.functional_inputs[i:i+batch_size]
+            else:
+                f_in_context = None
+            if params.functional_inputs is not None:
+                f_in_params = params.functional_inputs[i:i+batch_size]
+            else:
+                f_in_params = None
             batch_context = dataclasses.replace(
                 context,
                 data = context.data[i:i+batch_size],
+                functional_inputs = f_in_context,
                 labels = context.labels[i:i+batch_size]
             )
             batch_params= dataclasses.replace(
                 params,
                 data = params.data[i:i+batch_size],
-                labels = params.labels[i:i+batch_size]
+                labels = params.labels[i:i+batch_size],
+                functional_inputs = f_in_params
             )
             return self.sample_posterior(
                 batch_context,

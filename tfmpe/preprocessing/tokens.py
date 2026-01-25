@@ -104,7 +104,7 @@ class Tokens:
         labeller: Optional[Labeller] = None,
         independence: Optional[Independence] = None,
         functional_inputs: Optional[Dict[str, Array]] = None,
-        sample_ndims: int = 0,
+        sample_ndims: int = 1,
         batch_ndims: Optional[Dict[str, int]] = None,
     ) -> 'Tokens':
         """

@@ -90,7 +90,8 @@ class Embedding(nnx.Module):
         pos_dim: int,
         latent_dim: int,
         rngs: nnx.Rngs,
-        functional_inputs_dim: int = 0,
+        f_in_in_dim: int = 0,
+        f_in_out_dim: int = 0,
     ) -> None:
         """Initialize Embedding layer.
 
@@ -116,12 +117,13 @@ class Embedding(nnx.Module):
             features=label_dim,
             rngs=rngs,
         )
-        self.functional_inputs_dim = functional_inputs_dim
 
         self.pos_emb = GaussianFourierEmbedding(1, pos_dim, rngs)
 
+        self.f_in_emb = GaussianFourierEmbedding(f_in_in_dim, f_in_out_dim, rngs)
+
         # Input dimension: value + label + pos + time + functional_inputs
-        in_dim = value_dim + label_dim + pos_dim + 1 + functional_inputs_dim
+        in_dim = value_dim + label_dim + pos_dim + 1 + f_in_out_dim
 
         self.linear = nnx.Linear(
             in_dim,
@@ -191,7 +193,9 @@ class Embedding(nnx.Module):
         ]
 
         if functional_inputs is not None:
-            parts.append(functional_inputs)
+            parts.append(
+                self.f_in_emb(functional_inputs)
+            )
 
         x = jnp.concatenate(parts, axis=-1)
 

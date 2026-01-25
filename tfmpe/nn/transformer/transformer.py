@@ -65,7 +65,7 @@ class Transformer(nnx.Module):
 
         # Deduce n_labels from labeller
         n_labels = tokens.labeller.n_labels
-        functional_inputs_dim = (
+        f_in_in_dim = (
             tokens.functional_inputs.shape[-1]
             if tokens.functional_inputs is not None
             else 0
@@ -79,7 +79,8 @@ class Transformer(nnx.Module):
             pos_dim=config.pos_dim,
             latent_dim=config.latent_dim,
             rngs=rngs,
-            functional_inputs_dim=functional_inputs_dim,
+            f_in_in_dim=f_in_in_dim,
+            f_in_out_dim=config.index_out_dim
         )
 
         # Create encoder blocks via vmap

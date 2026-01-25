@@ -3,7 +3,7 @@
 Provides speed-optimized and memory-efficient training implementations.
 """
 
-from typing import Callable, Dict, List, Tuple
+from typing import Callable, Dict, List, Tuple, Optional
 from math import prod
 
 import jax
@@ -16,7 +16,6 @@ from tfmpe.estimators.tfmpe import TFMPE
 from tfmpe.preprocessing.generator import TokenGenerator
 from tfmpe.preprocessing.tokens import Tokens
 from tfmpe.preprocessing.utils import Independence, Labeller
-
 
 def cfm_loss(
     tfmpe: TFMPE,
@@ -279,6 +278,9 @@ def fit_bottom_up(
     rng: PRNGKeyArray,
     independence: Independence,
     labeller: Labeller,
+    f_in_fn: Optional[Callable]=None,
+    f_in_args: Optional[list]=None,
+    f_in_args_global: Optional[list]=None
 ) -> Tuple[TFMPE, List[Tuple[Array, Array, Array, Array]]]:
     """Multi-round bottom-up training algorithm.
 
@@ -368,14 +370,21 @@ def fit_bottom_up(
     rng, key_sim = jax.random.split(rng)
 
     # Sample theta_local from prior with n=1
-    theta, theta_f_in = prior_fn(
+    if f_in_fn is not None:
+        rng, key_f_in = jax.random.split(rng)
+        f_in = f_in_fn(key_f_in, n_samples_per_round, *f_in_args)
+    else:
+        f_in = None
+
+    theta = prior_fn(
         key_prior,
-        n=1,
-        n_samples=n_samples_per_round,
+        1,
+        n_samples_per_round,
+        f_in
     )
 
     # Simulate observations
-    y, y_f_in = simulator_fn(key_sim, theta, n=1)
+    y = simulator_fn(key_sim, theta, 1, f_in)
 
     # Create training tokens with global labeller
     train_params_tokens = Tokens.from_pytree(
@@ -383,38 +392,50 @@ def fit_bottom_up(
         labeller=labeller,
         sample_ndims=1,
         independence=independence,
-        functional_inputs=y_f_in
+        functional_inputs=f_in
     )
     train_context_tokens = Tokens.from_pytree(
         theta,
         labeller=labeller,
         sample_ndims=1,
         independence=independence,
-        functional_inputs=theta_f_in
+        functional_inputs=f_in
     )
 
     # Create validation tokens
     rng, key_val_prior = jax.random.split(rng)
     rng, key_val_sim = jax.random.split(rng)
-    val_theta, val_theta_f_in = prior_fn(
+    if f_in_fn is not None:
+        rng, key_f_in = jax.random.split(rng)
+        val_f_in = f_in_fn(key_f_in, n_val_samples, *f_in_args)
+    else:
+        val_f_in = None
+
+    val_theta = prior_fn(
         key_val_prior,
-        n=1,
-        n_samples=n_val_samples,
+        1,
+        n_val_samples,
+        val_f_in
     )
-    val_y, val_y_f_in = simulator_fn(key_val_sim, val_theta, n=1)
+    val_y = simulator_fn(
+        key_val_sim,
+        val_theta,
+        1,
+        val_f_in
+    )
     val_params_tokens = Tokens.from_pytree(
         val_y,
         labeller=labeller,
         sample_ndims=1,
         independence=independence,
-        functional_inputs=val_theta_f_in
+        functional_inputs=f_in
     )
     val_context_tokens = Tokens.from_pytree(
         val_theta,
         labeller=labeller,
         sample_ndims=1,
         independence=independence,
-        functional_inputs=val_y_f_in
+        functional_inputs=f_in
     )
     print('fitting to theta')
 
@@ -437,12 +458,45 @@ def fit_bottom_up(
     print("val_loss_local", val_loss_local)
 
     # Extract globals and expand to n=n_groups
+    if f_in_fn is not None:
+        rng, key_local_f_in, key_val_f_in = jax.random.split(rng, 3)
+        f_in = f_in_fn(
+            key_local_f_in,
+            n_samples_per_round,
+            *f_in_args_global
+        )
+        val_f_in = f_in_fn(
+            key_val_f_in,
+            n_val_samples,
+            *f_in_args_global
+        )
+        f_in_global = {
+            k: v.reshape(
+                (prod(v.shape[:2]), 1) + v.shape[2:]
+            )
+            for k, v in f_in.items()
+            if k in global_names
+        }
+        f_in_local = {
+            k: jnp.repeat(v, n_groups, 0)
+            for k, v in f_in.items()
+            if k not in global_names
+        }
+        f_in_reshaped = {
+            **f_in_global,
+            **f_in_local
+        }
+    else:
+        f_in_reshaped = None
+        val_f_in = None
+
     theta_global = {k: v for k, v in theta.items() if k in global_names}
     rng, key_local = jax.random.split(rng)
-    theta_local, theta_local_f_in = local_fn(
+    theta_local = local_fn(
         key_local,
         theta_global,
         n_groups,
+        f_in
     )
     single_theta_local = jax.tree.map(
         lambda leaf: leaf.reshape(
@@ -450,27 +504,11 @@ def fit_bottom_up(
         ), # (n_samples, n_groups, n_events, n_batch) -> (n_samples * n_groups, 1, n_events, n_batch)
         theta_local
     )
-    single_theta_local_f_in = jax.tree.map(
-        lambda leaf: leaf.reshape(
-            (prod(leaf.shape[:2]), 1) + leaf.shape[2:]
-        ), # (n_samples, n_groups, n_events, n_batch) -> (n_samples * n_groups, 1, n_events, n_batch)
-        theta_local_f_in
-    )
+
     single_theta_global = jax.tree.map(
         lambda leaf: jnp.repeat(leaf, n_groups, 0), # (n_samples, n_events, n_batch) -> (n_samples * n_groups, n_events, n_batch)
         theta_global
     )
-
-    if theta_f_in is not None:
-        theta_global_f_in = {k: v for k, v in theta_f_in.items() if k in global_names}
-        single_theta_global_f_in = jax.tree.map(
-            lambda leaf: jnp.repeat(leaf, n_groups, 0), # (n_samples, n_events, n_batch) -> (n_samples * n_groups, n_events, n_batch)
-            theta_global_f_in
-        )
-        single_theta_n_f_in = {**single_theta_global_f_in, **single_theta_local_f_in}
-    else:
-        theta_global_f_in = None
-        single_theta_n_f_in = None
 
     single_theta_n = {**single_theta_global, **single_theta_local}
 
@@ -479,7 +517,7 @@ def fit_bottom_up(
         labeller=labeller,
         sample_ndims=1,
         independence=independence,
-        functional_inputs=single_theta_n_f_in
+        functional_inputs=f_in_reshaped
     )
 
     # Create param template for sampling with n=n_groups structure
@@ -494,7 +532,7 @@ def fit_bottom_up(
         labeller=labeller,
         sample_ndims=1,
         independence=independence,
-        functional_inputs=y_f_in
+        functional_inputs=f_in_reshaped
     )
 
     print('sampling y_n')
@@ -507,16 +545,13 @@ def fit_bottom_up(
 
     # Create training tokens for second fit
     theta_n = {**theta_global, **theta_local}
-    if theta_global_f_in is not None:
-        theta_n_f_in = {**theta_global_f_in, **theta_local_f_in}
-    else:
-        theta_n_f_in = None
+
     train_params_tokens = Tokens.from_pytree(
         theta_n,
         labeller=labeller,
         sample_ndims=1,
         independence=independence,
-        functional_inputs=theta_n_f_in
+        functional_inputs=f_in
     )
     y_n_reshaped = jax.tree.map(
         lambda leaf: leaf.reshape(
@@ -524,36 +559,30 @@ def fit_bottom_up(
         ),
         y_n.decode()
     )
-    if y_f_in is not None:
-        y_n_f_in = jax.tree.map(
-            lambda f_in, y: jnp.broadcast_to(f_in, y.shape),
-            y_f_in,
-            y_n_reshaped
-        )
-    else:
-        y_n_f_in = None
 
     train_context_tokens = Tokens.from_pytree(
         y_n_reshaped,
         labeller=labeller,
         sample_ndims=1,
         independence=independence,
-        functional_inputs=y_n_f_in
+        functional_inputs=f_in
     )
 
     # Train global posterior
     # Create validation tokens for second fit
     rng, key_val_prior = jax.random.split(rng)
     rng, key_val_sim = jax.random.split(rng)
-    val_theta, val_theta_f_in = prior_fn(
+    val_theta = prior_fn(
         key_val_prior,
-        n=n_groups,
-        n_samples=n_val_samples,
+        n_groups,
+        n_val_samples,
+        val_f_in
     )
-    val_y, val_y_f_in = simulator_fn(
+    val_y = simulator_fn(
         key_val_sim,
         val_theta,
-        n=n_groups
+        n_groups,
+        val_f_in
     )
 
     val_params_tokens = Tokens.from_pytree(
@@ -561,14 +590,14 @@ def fit_bottom_up(
         labeller=labeller,
         sample_ndims=1,
         independence=independence,
-        functional_inputs=val_theta_f_in
+        functional_inputs=f_in
     )
     val_context_tokens = Tokens.from_pytree(
         val_y,
         labeller=labeller,
         sample_ndims=1,
         independence=independence,
-        functional_inputs=val_y_f_in
+        functional_inputs=f_in
     )
 
     # Second fit_fast (back to training mode)

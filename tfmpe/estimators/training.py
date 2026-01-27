@@ -76,7 +76,7 @@ def cfm_loss(
     )
 
     if tokens.padding_mask is not None:
-        theta_padding_mask = tokens.padding_mask[tokens.partition_idx]
+        theta_padding_mask = tokens.padding_mask[:,tokens.partition_idx:,None]
         return jnp.sum(
             jnp.square(v_pred - u_target) * theta_padding_mask
         ) / jnp.sum(theta_padding_mask)
@@ -210,10 +210,8 @@ def fit_fast(
 
 def fit_memory_efficient(
     tfmpe: TFMPE,
-    train_params: Tokens,
-    train_context: Tokens,
-    val_params: Tokens,
-    val_context: Tokens,
+    train_tokens: Tokens,
+    val_tokens: Tokens,
     opt: nnx.Optimizer,
     n_iter: int,
     batch_size: int,
@@ -230,14 +228,10 @@ def fit_memory_efficient(
     ----------
     tfmpe : TFMPE
         TFMPE model to train
-    train_params : Tokens
-        Training parameter tokens
-    train_context : Tokens
-        Training context tokens (observations, etc.)
-    val_params : Tokens
-        Validation parameter tokens
-    val_context : Tokens
-        Validation context tokens
+    train_tokens : Tokens
+        Training tokens
+    val_tokens : Tokens
+        Validation tokens
     opt : nnx.Optimizer
         NNX optimizer instance already initialized with tfmpe
     n_iter : int
@@ -260,7 +254,7 @@ def fit_memory_efficient(
         - training losses shape (n_epochs,) where n_epochs <= n_iter
         - validation losses shape (n_epochs,) where n_epochs <= n_iter
     """
-    n_train = train_params.data.shape[0]
+    n_train = train_tokens.data.shape[0]
     n_batches = n_train // batch_size
 
     # JIT-compiled training step
@@ -268,15 +262,13 @@ def fit_memory_efficient(
     def train_step(
         tfmpe_model: TFMPE,
         opt_model: nnx.Optimizer,
-        batch_params: Tokens,
-        batch_context: Tokens,
+        batch: Tokens,
         batch_times: Array,
     ) -> Array:
         def loss_fn(model: TFMPE) -> Array:
             return cfm_loss(
                 tfmpe=model,
-                theta=batch_params,
-                context=batch_context,
+                tokens=batch,
                 time=batch_times,
             )
 
@@ -288,14 +280,12 @@ def fit_memory_efficient(
     @nnx.jit
     def compute_val_loss(
         tfmpe_model: TFMPE,
-        val_params_tok: Tokens,
-        val_context_tok: Tokens,
+        val_tokens_batch: Tokens,
         val_times: Array,
     ) -> Array:
         return cfm_loss(
             tfmpe=tfmpe_model,
-            theta=val_params_tok,
-            context=val_context_tok,
+            tokens=val_tokens_batch,
             time=val_times,
         )
 
@@ -322,17 +312,11 @@ def fit_memory_efficient(
         perm = jax.random.permutation(perm_key, n_train)
 
         # Reshape shuffled data for batch processing
-        shuffled_params = jax.tree.map(
+        shuffled_tokens = jax.tree.map(
             lambda x: x[perm[:n_batches * batch_size]].reshape(
                 (n_batches, batch_size) + x.shape[1:]
             ),
-            train_params,
-        )
-        shuffled_context = jax.tree.map(
-            lambda x: x[perm[:n_batches * batch_size]].reshape(
-                (n_batches, batch_size) + x.shape[1:]
-            ),
-            train_context,
+            train_tokens,
         )
 
         # Generate RNG keys for each batch
@@ -345,13 +329,9 @@ def fit_memory_efficient(
         # Python loop over batches
         for batch_idx in range(n_batches):
             # Extract batch data
-            batch_params = jax.tree.map(
+            batch = jax.tree.map(
                 lambda x: x[batch_idx],
-                shuffled_params,
-            )
-            batch_context = jax.tree.map(
-                lambda x: x[batch_idx],
-                shuffled_context,
+                shuffled_tokens,
             )
 
             # Generate times for this batch
@@ -360,7 +340,7 @@ def fit_memory_efficient(
 
             # Run JIT-compiled training step
             loss = train_step(
-                tfmpe, opt, batch_params, batch_context, batch_times
+                tfmpe, opt, batch, batch_times
             )
             batch_losses.append(loss)
 
@@ -370,10 +350,10 @@ def fit_memory_efficient(
 
         # Compute validation loss
         epoch_rng, key_times = jax.random.split(epoch_rng)
-        val_size = val_params.data.shape[0]
+        val_size = val_tokens.data.shape[0]
         val_times = jax.random.uniform(key_times, (val_size,))
 
-        val_loss = compute_val_loss(tfmpe, val_params, val_context, val_times)
+        val_loss = compute_val_loss(tfmpe, val_tokens, val_times)
         val_losses_list.append(val_loss)
 
         # Update progress bar with losses
@@ -622,8 +602,8 @@ def fit_bottom_up(
             n_iter=n_iter_per_round,
             batch_size=batch_size,
             rng=key_fit,
-            patience=20,
-            delta=1e-5
+            patience=100,
+            delta=1e-3
         )
         train_loss_local, val_loss_local = first_losses
         print("train_loss_local", train_loss_local)
@@ -664,7 +644,7 @@ def fit_bottom_up(
 
         theta_global = {k: v for k, v in theta.items() if k in global_names}
         rng, key_local = jax.random.split(rng)
-        theta_local, theta_local_f_in = local_fn(
+        theta_local = local_fn(
             key_local,
             theta_global,
             n_groups,
@@ -707,11 +687,7 @@ def fit_bottom_up(
 
         # Create training tokens for second fit
         theta_n = {**theta_global, **theta_local}
-        if theta_global_f_in is not None:
-            theta_n_f_in = {**theta_global_f_in, **theta_local_f_in}
-        else:
-            theta_n_f_in = None
-        
+
         decoded_y_n = decoder(y_n)
         decoded_y_n = {k: v for k, v in decoded_y_n.items() if k in y.keys()}
         y_n_reshaped = tree.map(
@@ -720,22 +696,6 @@ def fit_bottom_up(
             ),
             decoded_y_n
         )
-        if y_f_in is not None:
-            y_n_f_in = tree.map(
-                lambda f_in, y: jnp.broadcast_to(f_in, y.shape),
-                y_f_in,
-                y_n_reshaped
-            )
-        else:
-            y_n_f_in = None
-
-        if y_n_f_in is not None:
-            f_in = {
-                **y_n_f_in,
-                **theta_n_f_in
-            }
-        else:
-            f_in = None
 
         global_train_tokens = Tokens.from_pytree(
             {**theta_n, **y_n_reshaped},
@@ -755,20 +715,18 @@ def fit_bottom_up(
         # Create validation tokens for second fit
         rng, key_val_prior = jax.random.split(rng)
         rng, key_val_sim = jax.random.split(rng)
-        val_theta, val_theta_f_in = prior_fn(
+        val_theta = prior_fn(
             key_val_prior,
-            n=n_groups,
-            n_samples=n_val_samples,
+            n_groups,
+            n_val_samples,
+            val_f_in
         )
-        val_y, val_y_f_in = simulator_fn(
+        val_y = simulator_fn(
             key_val_sim,
             val_theta,
-            n=n_groups
+            n_groups,
+            val_f_in
         )
-        if val_y_f_in is not None:
-            val_f_in = {**val_theta_f_in, **val_y_f_in}
-        else:
-            val_f_in = None
 
         val_tokens = Tokens.from_pytree(
             {**val_theta, **val_y},
@@ -782,8 +740,8 @@ def fit_bottom_up(
         # Second fit_fast (back to training mode)
         tfmpe.train()
         rng, key_fit = jax.random.split(rng)
-        print('fit_fast')
-        tfmpe, second_losses = fit_fast(
+        print('fit_memory_efficient')
+        tfmpe, second_losses = fit_memory_efficient(
             tfmpe=tfmpe,
             train_tokens=all_train_tokens,
             val_tokens=val_tokens,
@@ -791,6 +749,8 @@ def fit_bottom_up(
             n_iter=n_iter_per_round,
             batch_size=batch_size,
             rng=key_fit,
+            patience=100,
+            delta=1e-3
         )
         train_loss_global, val_loss_global = second_losses
 

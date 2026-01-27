@@ -120,7 +120,10 @@ class Embedding(nnx.Module):
 
         self.pos_emb = GaussianFourierEmbedding(1, pos_dim, rngs)
 
-        self.f_in_emb = GaussianFourierEmbedding(f_in_in_dim, f_in_out_dim, rngs)
+        if f_in_in_dim > 0:
+            self.f_in_emb = GaussianFourierEmbedding(f_in_in_dim, f_in_out_dim, rngs)
+        else:
+            f_in_out_dim = 0
 
         # Input dimension: value + label + pos + time + functional_inputs
         in_dim = value_dim + label_dim + pos_dim + 1 + f_in_out_dim

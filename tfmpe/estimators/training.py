@@ -228,6 +228,8 @@ def fit_memory_efficient(
     n_iter: int,
     batch_size: int,
     rng: PRNGKeyArray,
+    delta: float = 0.0,
+    patience: int = 0,
 ) -> Tuple[TFMPE, Tuple[Array, Array]]:
     """Memory-efficient training loop for large datasets.
 
@@ -254,13 +256,19 @@ def fit_memory_efficient(
         Number of samples per batch
     rng : PRNGKeyArray
         Random number generator key
+    delta : float, optional
+        Minimum improvement in training loss to reset patience counter.
+        Default is 0.0 (any improvement counts).
+    patience : int, optional
+        Number of epochs to wait for improvement before stopping.
+        Set to 0 to disable early stopping. Default is 0.
 
     Returns
     -------
     Tuple[TFMPE, Tuple[Array, Array]]
-        Trained TFMPE instance and tuple of:
-        - training losses shape (n_iter,)
-        - validation losses shape (n_iter,)
+        Trained TFMPE instance (with best weights if early stopped) and tuple of:
+        - training losses shape (n_epochs,) where n_epochs <= n_iter
+        - validation losses shape (n_epochs,) where n_epochs <= n_iter
     """
     n_train = train_params.data.shape[0]
     n_batches = n_train // batch_size
@@ -307,6 +315,12 @@ def fit_memory_efficient(
     # Accumulate losses in Python lists
     train_losses_list: List[Array] = []
     val_losses_list: List[Array] = []
+
+    # Early stopping state
+    best_train_loss = float('inf')
+    epochs_without_improvement = 0
+    best_state = None
+    early_stopping_enabled = patience > 0
 
     # Python loop over epochs with progress bar
     pbar = tqdm(range(n_iter), desc="Training")
@@ -375,7 +389,22 @@ def fit_memory_efficient(
         # Update progress bar with losses
         pbar.set_postfix(train_loss=f"{float(train_loss):.4f}", val_loss=f"{float(val_loss):.4f}")
 
-    # Stack losses into arrays
+        # Early stopping check
+        if early_stopping_enabled:
+            if best_train_loss - float(train_loss) > delta:
+                # Improvement found
+                best_train_loss = float(train_loss)
+                epochs_without_improvement = 0
+                # Save best model state
+                best_state = nnx.state(tfmpe)
+            else:
+                epochs_without_improvement += 1
+                if epochs_without_improvement >= patience:
+                    # Restore best model and stop
+                    nnx.update(tfmpe, best_state)
+                    break
+
+    # Stack losses into arrays (may be shorter than n_iter if early stopped)
     train_losses = jnp.stack(train_losses_list)
     val_losses = jnp.stack(val_losses_list)
 
@@ -573,6 +602,8 @@ def fit_bottom_up(
         n_iter=n_iter_per_round,
         batch_size=batch_size,
         rng=key_fit,
+        patience=20,
+        delta=1e-4
     )
     train_loss_local, val_loss_local = first_losses
     print("train_loss_local", train_loss_local)
@@ -735,6 +766,8 @@ def fit_bottom_up(
         n_iter=n_iter_per_round,
         batch_size=batch_size,
         rng=key_fit,
+        patience=20,
+        delta=1e-4
     )
     train_loss_global, val_loss_global = second_losses
 

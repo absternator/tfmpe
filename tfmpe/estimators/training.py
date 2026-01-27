@@ -7,6 +7,7 @@ from typing import Callable, Dict, List, Tuple, Optional
 from math import prod
 
 import jax
+from tqdm import tqdm
 import jax.numpy as jnp
 import optax
 from flax import nnx
@@ -219,46 +220,166 @@ def fit_fast(
 
 def fit_memory_efficient(
     tfmpe: TFMPE,
-    token_gen: TokenGenerator,
-    val_tokens: Tokens,
-    optimizer: optax.GradientTransformation,
+    train_params: Tokens,
+    train_context: Tokens,
+    val_params: Tokens,
+    val_context: Tokens,
+    opt: nnx.Optimizer,
     n_iter: int,
+    batch_size: int,
     rng: PRNGKeyArray,
-    early_stopping_patience: int = 5,
-) -> Tuple[TFMPE, Array]:
+) -> Tuple[TFMPE, Tuple[Array, Array]]:
     """Memory-efficient training loop for large datasets.
 
-    Uses TokenGenerator to stream batches without loading full
-    dataset into memory.
+    Uses Python for loops instead of nnx.scan to reduce memory usage
+    at the cost of speed. Each training step is still JIT-compiled.
 
     Parameters
     ----------
     tfmpe : TFMPE
         TFMPE model to train
-    token_gen : TokenGenerator
-        Generator for streaming training batches
-    val_tokens : Tokens
-        Validation data tokens
-    optimizer : optax.GradientTransformation
-        Optimizer for gradient updates
+    train_params : Tokens
+        Training parameter tokens
+    train_context : Tokens
+        Training context tokens (observations, etc.)
+    val_params : Tokens
+        Validation parameter tokens
+    val_context : Tokens
+        Validation context tokens
+    opt : nnx.Optimizer
+        NNX optimizer instance already initialized with tfmpe
     n_iter : int
         Number of training iterations
+    batch_size : int
+        Number of samples per batch
     rng : PRNGKeyArray
         Random number generator key
-    early_stopping_patience : int, optional
-        Patience for early stopping (default: 5)
 
     Returns
     -------
-    Tuple[TFMPE, Array]
-        Trained TFMPE instance and losses shape
-        (actual_iters, 2) where actual_iters may be less
-        than n_iter if early stopping triggers
+    Tuple[TFMPE, Tuple[Array, Array]]
+        Trained TFMPE instance and tuple of:
+        - training losses shape (n_iter,)
+        - validation losses shape (n_iter,)
     """
-    # TODO: Implement fit_memory_efficient
-    # For now return dummy losses to allow tests to run
-    losses = jnp.zeros((n_iter, 2))
-    return tfmpe, losses
+    n_train = train_params.data.shape[0]
+    n_batches = n_train // batch_size
+
+    # JIT-compiled training step
+    @nnx.jit
+    def train_step(
+        tfmpe_model: TFMPE,
+        opt_model: nnx.Optimizer,
+        batch_params: Tokens,
+        batch_context: Tokens,
+        batch_times: Array,
+    ) -> Array:
+        def loss_fn(model: TFMPE) -> Array:
+            return cfm_loss(
+                tfmpe=model,
+                theta=batch_params,
+                context=batch_context,
+                time=batch_times,
+            )
+
+        loss, grads = nnx.value_and_grad(loss_fn)(tfmpe_model)
+        opt_model.update(grads)
+        return loss
+
+    # JIT-compiled validation loss
+    @nnx.jit
+    def compute_val_loss(
+        tfmpe_model: TFMPE,
+        val_params_tok: Tokens,
+        val_context_tok: Tokens,
+        val_times: Array,
+    ) -> Array:
+        return cfm_loss(
+            tfmpe=tfmpe_model,
+            theta=val_params_tok,
+            context=val_context_tok,
+            time=val_times,
+        )
+
+    # Pre-split RNG keys for all epochs
+    epoch_rngs = jax.random.split(rng, n_iter)
+
+    # Accumulate losses in Python lists
+    train_losses_list: List[Array] = []
+    val_losses_list: List[Array] = []
+
+    # Python loop over epochs with progress bar
+    pbar = tqdm(range(n_iter), desc="Training")
+    for epoch in pbar:
+        epoch_rng = epoch_rngs[epoch]
+
+        # Shuffle training data
+        epoch_rng, perm_key = jax.random.split(epoch_rng)
+        perm = jax.random.permutation(perm_key, n_train)
+
+        # Reshape shuffled data for batch processing
+        shuffled_params = jax.tree.map(
+            lambda x: x[perm[:n_batches * batch_size]].reshape(
+                (n_batches, batch_size) + x.shape[1:]
+            ),
+            train_params,
+        )
+        shuffled_context = jax.tree.map(
+            lambda x: x[perm[:n_batches * batch_size]].reshape(
+                (n_batches, batch_size) + x.shape[1:]
+            ),
+            train_context,
+        )
+
+        # Generate RNG keys for each batch
+        epoch_rng, batch_rng = jax.random.split(epoch_rng)
+        batch_rngs = jax.random.split(batch_rng, n_batches)
+
+        # Accumulate batch losses for this epoch
+        batch_losses: List[Array] = []
+
+        # Python loop over batches
+        for batch_idx in range(n_batches):
+            # Extract batch data
+            batch_params = jax.tree.map(
+                lambda x: x[batch_idx],
+                shuffled_params,
+            )
+            batch_context = jax.tree.map(
+                lambda x: x[batch_idx],
+                shuffled_context,
+            )
+
+            # Generate times for this batch
+            _, key_times = jax.random.split(batch_rngs[batch_idx])
+            batch_times = jax.random.uniform(key_times, (batch_size,))
+
+            # Run JIT-compiled training step
+            loss = train_step(
+                tfmpe, opt, batch_params, batch_context, batch_times
+            )
+            batch_losses.append(loss)
+
+        # Average training loss across batches
+        train_loss = jnp.mean(jnp.stack(batch_losses))
+        train_losses_list.append(train_loss)
+
+        # Compute validation loss
+        epoch_rng, key_times = jax.random.split(epoch_rng)
+        val_size = val_params.data.shape[0]
+        val_times = jax.random.uniform(key_times, (val_size,))
+
+        val_loss = compute_val_loss(tfmpe, val_params, val_context, val_times)
+        val_losses_list.append(val_loss)
+
+        # Update progress bar with losses
+        pbar.set_postfix(train_loss=f"{float(train_loss):.4f}", val_loss=f"{float(val_loss):.4f}")
+
+    # Stack losses into arrays
+    train_losses = jnp.stack(train_losses_list)
+    val_losses = jnp.stack(val_losses_list)
+
+    return tfmpe, (train_losses, val_losses)
 
 
 def fit_bottom_up(
@@ -289,11 +410,11 @@ def fit_bottom_up(
     (n=n_groups local groups).
 
     Currently only supports n_rounds=1. Each round makes two
-    fit_fast() calls:
+    fit_memory_efficient() calls:
     1. Train p(y|theta) with n=1 local parameters
     2. Train p(theta,z|y) with n=n_groups local parameters
 
-    This is a non-jittable wrapper using fit_fast() internally
+    This is a non-jittable wrapper using fit_memory_efficient() internally
     for each training step.
 
     Parameters
@@ -323,7 +444,7 @@ def fit_bottom_up(
     n_iter_per_round : int
         Training iterations per round
     batch_size : int
-        Number of samples per batch for fit_fast calls
+        Number of samples per batch for fit_memory_efficient calls
     rng : PRNGKeyArray
         PRNG key for sampling
     independence : Independence
@@ -352,7 +473,7 @@ def fit_bottom_up(
     -----
     - Not jittable: uses Python loop over rounds
     - Currently only n_rounds=1 is implemented
-    - Each round makes TWO fit_fast() calls
+    - Each round makes TWO fit_memory_efficient() calls
     - Parameter progression: n=1 local → n=n_groups local
     - Return value: 4-tuple of losses per round (local & global)
     """
@@ -439,10 +560,10 @@ def fit_bottom_up(
     )
     print('fitting to theta')
 
-    # First fit_fast: p(y|theta) with n=1
+    # First fit_memory_efficient: p(y|theta) with n=1
     tfmpe.train()
     rng, key_fit = jax.random.split(rng)
-    tfmpe, first_losses = fit_fast(
+    tfmpe, first_losses = fit_memory_efficient(
         tfmpe=tfmpe,
         train_params=train_params_tokens,
         train_context=train_context_tokens,
@@ -600,11 +721,11 @@ def fit_bottom_up(
         functional_inputs=val_f_in
     )
 
-    # Second fit_fast (back to training mode)
+    # Second fit_memory_efficient (back to training mode)
     tfmpe.train()
     rng, key_fit = jax.random.split(rng)
-    print('fit_fast')
-    tfmpe, second_losses = fit_fast(
+    print('fit_memory_efficient')
+    tfmpe, second_losses = fit_memory_efficient(
         tfmpe=tfmpe,
         train_params=train_params_tokens,
         train_context=train_context_tokens,
@@ -652,11 +773,11 @@ def fit_directly(
     (n=n_groups local groups).
 
     Currently only supports n_rounds=1. Each round makes two
-    fit_fast() calls:
+    fit_memory_efficient() calls:
     1. Train p(y|theta) with n=1 local parameters
     2. Train p(theta,z|y) with n=n_groups local parameters
 
-    This is a non-jittable wrapper using fit_fast() internally
+    This is a non-jittable wrapper using fit_memory_efficient() internally
     for each training step.
 
     Parameters
@@ -686,7 +807,7 @@ def fit_directly(
     n_iter_per_round : int
         Training iterations per round
     batch_size : int
-        Number of samples per batch for fit_fast calls
+        Number of samples per batch for fit_memory_efficient calls
     rng : PRNGKeyArray
         PRNG key for sampling
     independence : Independence
@@ -715,7 +836,7 @@ def fit_directly(
     -----
     - Not jittable: uses Python loop over rounds
     - Currently only n_rounds=1 is implemented
-    - Each round makes TWO fit_fast() calls
+    - Each round makes TWO fit_memory_efficient() calls
     - Parameter progression: n=1 local → n=n_groups local
     - Return value: 4-tuple of losses per round (local & global)
     """
@@ -779,10 +900,10 @@ def fit_directly(
         functional_inputs=val_y_f_in
     )
 
-    # First fit_fast: p(theta|y) with n=n_groups
+    # First fit_memory_efficient: p(theta|y) with n=n_groups
     tfmpe.train()
     rng, key_fit = jax.random.split(rng)
-    tfmpe, first_losses = fit_fast(
+    tfmpe, first_losses = fit_memory_efficient(
         tfmpe=tfmpe,
         train_params=train_params_tokens,
         train_context=train_context_tokens,

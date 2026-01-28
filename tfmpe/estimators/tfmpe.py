@@ -215,37 +215,17 @@ class TFMPE(nnx.Module):
 
     def sample_posterior_batched(
         self,
-        context: Tokens,
-        params: Tokens,
+        tokens: Tokens,
         batch_size: int
     ) -> Tokens:
         samples = []
-        target = params.sample_shape[0]
+        target = tokens.sample_shape[0]
         def process_batch(i) -> Tokens:
-            if context.functional_inputs is not None:
-                f_in_context = context.functional_inputs[i:i+batch_size]
-            else:
-                f_in_context = None
-            if params.functional_inputs is not None:
-                f_in_params = params.functional_inputs[i:i+batch_size]
-            else:
-                f_in_params = None
-            batch_context = dataclasses.replace(
-                context,
-                data = context.data[i:i+batch_size],
-                functional_inputs = f_in_context,
-                labels = context.labels[i:i+batch_size]
+            batch = jax.tree.map(
+                lambda leaf: leaf[i:i+batch_size],
+                tokens
             )
-            batch_params= dataclasses.replace(
-                params,
-                data = params.data[i:i+batch_size],
-                labels = params.labels[i:i+batch_size],
-                functional_inputs = f_in_params
-            )
-            return self.sample_posterior(
-                batch_context,
-                batch_params
-            )
+            return self.sample_posterior(batch)
 
         samples = [
             process_batch(i)
@@ -254,9 +234,8 @@ class TFMPE(nnx.Module):
         ]
 
         return dataclasses.replace(
-            params,
-            data=jnp.concatenate([s.data for s in samples]),
-            labels=jnp.concatenate([s.labels for s in samples])
+            tokens,
+            data=jnp.concatenate([s.data for s in samples])
         )
 
     def sample_posterior(
@@ -296,7 +275,6 @@ class TFMPE(nnx.Module):
             labels=0,
             position=0,
             condition=0,
-            self_attention_mask=0,
             partition_idx=source_samples.partition_idx,
             padding_mask=None if source_samples.padding_mask is None else 0,
             functional_inputs=None if source_samples.functional_inputs is None else 0,

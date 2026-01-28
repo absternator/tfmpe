@@ -91,7 +91,6 @@ def combine_tokens(tokens1: Tokens, tokens2: Tokens) -> Tokens:
         condition=1, #type: ignore
         padding_mask=1, #type: ignore
         functional_inputs=1, #type: ignore
-        self_attention_mask=2, #type: ignore
         partition_idx=tokens1.partition_idx
     )
 

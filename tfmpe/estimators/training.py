@@ -683,7 +683,10 @@ def fit_bottom_up(
 
         print('sampling y_n')
 
-        y_n = tfmpe.sample_posterior(tokens)
+        y_n = tfmpe.sample_posterior_batched(
+            tokens,
+            batch_size=10_000
+        )
 
         # Create training tokens for second fit
         theta_n = {**theta_global, **theta_local}

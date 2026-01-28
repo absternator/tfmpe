@@ -25,7 +25,6 @@ from jaxtyping import Array
 from .flatten import flatten_pytree
 from .utils import Independence, Labeller
 from .functional_inputs import flatten_functional_inputs
-from .masks import build_self_attention_mask
 from .reconstruct import decode_pytree
 
 @register_pytree_node_class
@@ -44,9 +43,6 @@ class Tokens:
         max_batch_size)
     labels : Array
         Integer labels per token, shape (*sample_shape, n_total_tokens)
-    self_attention_mask : Array
-        Self-attention mask for all tokens, shape
-        (n_total_tokens, n_total_tokens)
     partition_idx: int
         Static index which separates conditional and target data
     padding_mask : Optional[Array]
@@ -60,7 +56,6 @@ class Tokens:
     labels: Array
     position: Array
     condition: Array
-    self_attention_mask: Array
     partition_idx: int
     padding_mask: Optional[Array]
     functional_inputs: Optional[Array]
@@ -199,16 +194,6 @@ class Tokens:
             broadcast_shape
         )
 
-        # Build self-attention mask
-        self_attention_mask = build_self_attention_mask(
-            slices,
-            independence
-        )
-        self_attention_mask = jnp.broadcast_to(
-            self_attention_mask.reshape((1,) * sample_ndims + self_attention_mask.shape),
-            sample_shape + self_attention_mask.shape
-        )
-
         # Flatten functional inputs if provided
         func_inputs_flat = None
         if functional_inputs is not None:
@@ -245,7 +230,6 @@ class Tokens:
             labels=labels,
             position=position,
             condition=condition_values,
-            self_attention_mask=self_attention_mask,
             padding_mask=None,
             functional_inputs=func_inputs_flat,
             partition_idx=partition_idx
@@ -282,7 +266,6 @@ class Tokens:
             self.condition,
             self.padding_mask,
             self.functional_inputs,
-            self.self_attention_mask,
         )
         aux_data = {"partition_idx": self.partition_idx}
         return (children, aux_data)
@@ -315,7 +298,6 @@ class Tokens:
             condition,
             padding_mask,
             functional_inputs,
-            self_attention_mask,
         ) = children
         return cls(
             data=data,
@@ -324,6 +306,5 @@ class Tokens:
             condition=condition,
             padding_mask=padding_mask,
             functional_inputs=functional_inputs,
-            self_attention_mask=self_attention_mask,
             partition_idx=aux_data["partition_idx"]
         )

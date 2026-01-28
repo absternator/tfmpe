@@ -131,7 +131,7 @@ class Transformer(nnx.Module):
             """Apply a single encoder block and return updated state."""
             x = encoder_block(
                 x,
-                mask=tokens.self_attention_mask,
+                mask=None,
                 deterministic=deterministic,
             )
             return x

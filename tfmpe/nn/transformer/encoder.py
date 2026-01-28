@@ -7,6 +7,7 @@ from jaxtyping import Array
 from flax import nnx
 
 from .config import TransformerConfig
+from .linear_attention import linear_attention
 
 class FFLayer(nnx.Module):
     """Single feedforward layer with linear, dropout, and activation.
@@ -184,6 +185,7 @@ class EncoderBlock(nnx.Module):
             broadcast_dropout=False,
             dropout_rate=config.dropout,
             decode=False,
+            attention_fn=linear_attention,
             rngs=rngs,
         )
         self.att_norm = nnx.LayerNorm(
@@ -215,8 +217,7 @@ class EncoderBlock(nnx.Module):
         x : Array
             Input array of shape (..., latent_dim)
         mask : Optional[Array]
-            Attention mask of shape (..., n_tokens, n_tokens).
-            Values of 0 are masked out (ignored in attention).
+            Unused. Linear attention does not support masking.
         deterministic : bool
             If True, disable dropout for deterministic inference.
 
@@ -226,11 +227,8 @@ class EncoderBlock(nnx.Module):
             Output array of shape (..., latent_dim)
         """
         # Self-attention with residual and norm
-        if mask is not None:
-            mask = jnp.expand_dims(mask, -3)
-            
         attn_out = self.attention(
-            x, x, x, mask=mask, deterministic=deterministic
+            x, x, x, mask=None, deterministic=deterministic
         )
         x = x + attn_out
         x = self.att_norm(x)
@@ -286,6 +284,7 @@ class DecoderBlock(nnx.Module):
             broadcast_dropout=False,
             dropout_rate=config.dropout,
             decode=False,
+            attention_fn=linear_attention,
             rngs=rngs,
         )
         self.att_norm = nnx.LayerNorm(
@@ -320,8 +319,7 @@ class DecoderBlock(nnx.Module):
         context : Array
             Context (key/value) array of shape (..., n_context, latent_dim)
         mask : Optional[Array]
-            Attention mask of shape (..., n_q, n_context).
-            Values of 0 are masked out (ignored in attention).
+            Unused. Linear attention does not support masking.
         deterministic : bool
             If True, disable dropout for deterministic inference.
 
@@ -331,10 +329,8 @@ class DecoderBlock(nnx.Module):
             Output array of shape (..., n_q, latent_dim)
         """
         # Cross-attention with residual and norm
-        if mask is not None:
-            mask = mask[None, None,...]
         attn_out = self.attention(
-            x, context, context, mask=mask, deterministic=deterministic
+            x, context, context, mask=None, deterministic=deterministic
         )
         x = x + attn_out
         x = self.att_norm(x)

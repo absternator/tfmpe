@@ -11,7 +11,7 @@ from ...preprocessing.tokens import Tokens
 
 
 class Transformer(nnx.Module):
-    """Encoder-decoder transformer for TFMPE.
+    """Encoder only transformer for TFMPE.
 
     Processes context and parameter tokens through separate encoder
     blocks with shared attention, then decoder blocks with

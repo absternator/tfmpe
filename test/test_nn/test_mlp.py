@@ -1,11 +1,14 @@
 """Tests for MLP model."""
 
+import diffrax
+import jax
 import jax.numpy as jnp
 import pytest
 from flax import nnx
 
 from tfmpe.nn.mlp import MLP
 from tfmpe.preprocessing import Tokens
+from tfmpe.estimators.tfmpe import TFMPE, NormalDistribution
 
 
 @pytest.fixture
@@ -94,3 +97,93 @@ class TestMLPBatchedTime:
             f"Expected shape {expected_shape}, got {output.shape}"
         )
         assert jnp.all(jnp.isfinite(output))
+
+
+class TestMLPIntegration:
+    """Integration tests for MLP with TFMPE.sample_posterior."""
+
+    @pytest.fixture
+    def tokens(self) -> Tokens:
+        """Create tokens for integration test."""
+        data = {
+            'obs': jnp.ones((1, 3, 2)),
+            'theta': jnp.ones((1, 2, 2))
+        }
+        return Tokens.from_pytree(data, condition=['obs'], sample_ndims=1)
+
+    @pytest.fixture
+    def tfmpe_with_mlp(self, tokens: Tokens) -> TFMPE:
+        """TFMPE instance with MLP vector field."""
+        rngs = nnx.Rngs(
+            params=jax.random.PRNGKey(0),
+        )
+        mlp = MLP(n_ff=2, latent_dim=32, tokens=tokens, rngs=rngs)
+        base_dist = NormalDistribution(rngs=rngs)
+
+        tfmpe = TFMPE(
+            vf_network=mlp,
+            base_dist=base_dist,
+            solver=diffrax.Dopri5(),
+            ode_kwargs={'rtol': 1e-3, 'atol': 1e-3},
+        )
+        tfmpe.eval()
+        return tfmpe
+
+    def test_sample_posterior_with_mlp(
+        self,
+        tfmpe_with_mlp: TFMPE,
+        tokens: Tokens,
+    ) -> None:
+        """Test TFMPE.sample_posterior works with MLP vector field.
+
+        Given:
+        - TFMPE instance with MLP as vf_network
+        - Tokens with context (obs) and params (theta)
+
+        When:
+        - Call sample_posterior()
+
+        Then:
+        - Output is a Tokens instance
+        - Output shape matches input shape
+        - All values are finite
+        """
+        samples = tfmpe_with_mlp.sample_posterior(tokens)
+
+        assert isinstance(samples, Tokens)
+        assert samples.data.shape == tokens.data.shape
+        assert jnp.all(jnp.isfinite(samples.data))
+
+    def test_sample_posterior_batched(
+        self,
+        tfmpe_with_mlp: TFMPE,
+    ) -> None:
+        """Test TFMPE.sample_posterior with batched samples using MLP.
+
+        Given:
+        - TFMPE instance with MLP
+        - Batched tokens with sample_shape=(10,)
+
+        When:
+        - Call sample_posterior()
+
+        Then:
+        - Output shape matches input (10, n_tokens, value_dim)
+        - All samples are finite
+        - Samples differ (not deterministic across batch)
+        """
+        batched_data = {
+            'obs': jnp.ones((10, 3, 2)),
+            'theta': jnp.ones((10, 2, 2))
+        }
+        batched_tokens = Tokens.from_pytree(
+            batched_data, condition=['obs'], sample_ndims=1
+        )
+
+        samples = tfmpe_with_mlp.sample_posterior(batched_tokens)
+
+        assert samples.data.shape == batched_tokens.data.shape
+        assert jnp.all(jnp.isfinite(samples.data))
+        # Target data (theta) should differ across batch dimension
+        target_data = samples.data[:, samples.partition_idx:]
+        assert not jnp.allclose(target_data[0], target_data[1])

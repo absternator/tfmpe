@@ -382,7 +382,8 @@ def fit_memory_efficient(
 
 
 def fit_bottom_up(
-    tfmpe: TFMPE,
+    tfmpe_local: TFMPE,
+    tfmpe_global: TFMPE,
     y_obs: Dict[str, Array],
     simulator_fn: Callable,
     prior_fn: Callable,
@@ -514,7 +515,7 @@ def fit_bottom_up(
             rng, key_prop = jax.random.split(rng)
             theta = truncated_proposal_sir(
                 key_prop,
-                tfmpe,
+                tfmpe_global,
                 labeller,
                 independence,
                 obs_f_in,
@@ -551,13 +552,7 @@ def fit_bottom_up(
             functional_inputs=f_in
         )
 
-        if all_train_tokens is None:
-            all_train_tokens = like_train_tokens
-        else:
-            all_train_tokens = combine_tokens(
-                all_train_tokens,
-                like_train_tokens
-            )
+        all_train_tokens = like_train_tokens
 
         # Create validation tokens
         if f_in_fn is not None:
@@ -592,10 +587,10 @@ def fit_bottom_up(
         print('fitting to theta')
 
         # First fit_fast: p(y|theta) with n=1
-        tfmpe.train()
+        tfmpe_local.train()
         rng, key_fit = jax.random.split(rng)
-        tfmpe, first_losses = fit_memory_efficient(
-            tfmpe=tfmpe,
+        tfmpe_local, first_losses = fit_memory_efficient(
+            tfmpe=tfmpe_local,
             train_tokens=like_train_tokens,
             val_tokens=val_tokens,
             opt=opt,
@@ -683,7 +678,7 @@ def fit_bottom_up(
 
         print('sampling y_n')
 
-        y_n = tfmpe.sample_posterior_batched(
+        y_n = tfmpe_local.sample_posterior_batched(
             tokens,
             batch_size=10_000
         )
@@ -709,10 +704,7 @@ def fit_bottom_up(
             functional_inputs=f_in
         )
 
-        all_train_tokens = combine_tokens(
-            like_train_tokens,
-            global_train_tokens
-        )
+        all_train_tokens = global_train_tokens
 
         # Train global posterior
         # Create validation tokens for second fit
@@ -741,11 +733,11 @@ def fit_bottom_up(
         )
 
         # Second fit_fast (back to training mode)
-        tfmpe.train()
+        tfmpe_global.train()
         rng, key_fit = jax.random.split(rng)
         print('fit_memory_efficient')
-        tfmpe, second_losses = fit_memory_efficient(
-            tfmpe=tfmpe,
+        tfmpe_global, second_losses = fit_memory_efficient(
+            tfmpe=tfmpe_global,
             train_tokens=all_train_tokens,
             val_tokens=val_tokens,
             opt=opt,
@@ -767,7 +759,7 @@ def fit_bottom_up(
 
         r += 1
 
-    return tfmpe, all_losses
+    return tfmpe_global, all_losses
 
 def fit_directly(
     tfmpe: TFMPE,

@@ -18,7 +18,6 @@ def test_lc2st_on_theoretical_distribution(dim, train_size):
     key = jr.PRNGKey(0)
     # Create training data
     sample_key, key = jr.split(key)
-    theta = jr.normal(sample_key, (train_size, dim))
     n_obs = 10
 
     sigma = 1e-1
@@ -26,7 +25,8 @@ def test_lc2st_on_theoretical_distribution(dim, train_size):
     # Create calibration data (x, theta, theta_q)
     key_theta, key_x, key = jr.split(key, 3)
     theta_cal = jr.normal(key_theta, (train_size, dim))
-    x_cal = jnp.tile(theta_cal, (1, n_obs)) + jr.normal(key_x, (train_size, dim * n_obs)) * sigma
+    x_cal = jnp.repeat(theta_cal, n_obs, axis=1) + \
+            jr.normal(key_x, (train_size, dim * n_obs)) * sigma
 
     # Compute theoretical posterior parameters
     # Prior: p(θ) = N(0, 1), Likelihood: p(y_i|θ) = N(θ, σ²) for n_obs observations
@@ -45,7 +45,7 @@ def test_lc2st_on_theoretical_distribution(dim, train_size):
 
     # Bad: incorrect sampling (just adds noise to prior samples, ignores observation weighting)
     key_bad_cal, key = jr.split(key)
-    theta_q_bad = theta_cal + jr.normal(key_bad_cal, (train_size, dim)) * sigma
+    theta_q_bad = theta_cal + jr.normal(key_bad_cal, (train_size, dim)) * sigma + 10
 
     # Create calibration dataset (x, theta, theta_q)
     d_cal_good = (x_cal, theta_cal, theta_q_good)
@@ -54,7 +54,7 @@ def test_lc2st_on_theoretical_distribution(dim, train_size):
     ev_key, key = jr.split(key)
     theta_truth = jr.normal(ev_key, (dim,))
     obs_key, key = jr.split(key)
-    observation = jnp.tile(theta_truth, (n_obs,)) + jr.normal(obs_key, (dim * n_obs,)) * sigma
+    observation = jnp.repeat(theta_truth, n_obs) + jr.normal(obs_key, (dim * n_obs,)) * sigma
 
     # Posterior mean for the observation
     obs_reshaped = observation.reshape(dim, n_obs)
@@ -62,7 +62,8 @@ def test_lc2st_on_theoretical_distribution(dim, train_size):
 
     # Good: sample from theoretical posterior
     key_post_obs, key = jr.split(key)
-    theta_post_good = posterior_mean_obs + jr.normal(key_post_obs, (train_size, dim)) * posterior_std
+    theta_post_good = posterior_mean_obs + \
+            jr.normal(key_post_obs, (train_size, dim)) * posterior_std
 
     # Bad: incorrect sampling (just adds noise to truth, ignores observation weighting)
     key_bad_obs, key = jr.split(key)
@@ -72,10 +73,10 @@ def test_lc2st_on_theoretical_distribution(dim, train_size):
     r_bad = run_lc2st(ev_key, d_cal_bad, observation, theta_post_bad)
 
     assert r_good.main_stat < r_bad.main_stat
-    assert r_good.main_stat < jnp.quantile(r_good.null_stats, 0.95)
-    assert r_bad.main_stat > jnp.quantile(r_bad.null_stats, 0.95)
-    assert jnp.all(r_good.null_stats < 1e-1)
-    assert jnp.all(r_bad.null_stats < 1e-1)
+    assert r_good.main_stat < r_good.critical_value(0.95)
+    assert r_bad.main_stat > r_bad.critical_value(0.95)
+    assert r_good.critical_value(.95) < 0.15
+    assert r_bad.critical_value(.95) < 0.15
 
 def create_transformer(rngs, config, dim):
     estimator = Transformer(

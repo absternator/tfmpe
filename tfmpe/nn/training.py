@@ -48,30 +48,30 @@ def fit_fast(
 
     # Batch body: process single batch
     def batch_body(carry, batch_data):
-        tfmpe_model, opt_model = carry
+        model, opt_model = carry
         (
             batch,
             batch_rng,
         ) = batch_data
 
         # Compute loss and gradients
-        def loss_fn(model):
+        def model_loss(model):
             return loss(
                 model,
                 batch,
                 batch_rng
             )
 
-        loss, grads = nnx.value_and_grad(loss_fn)(tfmpe_model)
+        batch_loss, grads = nnx.value_and_grad(model_loss)(model)
 
         # Update optimizer (updates model in-place)
         opt_model.update(grads)
 
-        return (tfmpe_model, opt_model), loss
+        return (model, opt_model), batch_loss
 
     # Epoch body: process all batches in epoch
     def epoch_body(carry, epoch_rng):
-        tfmpe_model, opt_model = carry
+        model, opt_model = carry
 
         # Shuffle training data
         epoch_rng, perm_key = jr.split(epoch_rng)
@@ -95,9 +95,9 @@ def fit_fast(
         )
 
         # Scan over batches
-        (tfmpe_model, opt_model), batch_losses = nnx.scan(
+        (model, opt_model), batch_losses = nnx.scan(
             batch_body
-        )((tfmpe_model, opt_model), batch_data)
+        )((model, opt_model), batch_data)
 
         # Average training loss across batches
         train_loss = jnp.mean(batch_losses)
@@ -106,12 +106,12 @@ def fit_fast(
         epoch_rng, key_times = jr.split(epoch_rng)
 
         val_loss = loss(
-            tfmpe_model,
+            model,
             val,
             key_times
         )
 
-        return (tfmpe_model, opt_model), (train_loss, val_loss)
+        return (model, opt_model), (train_loss, val_loss)
 
     # Scan over epochs
     epoch_rngs = jr.split(rng, n_iter)

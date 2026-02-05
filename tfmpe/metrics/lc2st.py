@@ -21,6 +21,8 @@ def _fit_classifier(
     num_epochs=100,
     batch_size=100,
     optimizer: optax.GradientTransformation = optax.adam(0.0003),
+    delta=1e-3,
+    patience=100
     ):
 
     data = {"data": {"u": u, "y": labels}}
@@ -47,8 +49,6 @@ def _fit_classifier(
         n_iter=num_epochs,
         batch_size=batch_size,
         rng=seed,
-        delta=1e-3,
-        patience=100
     )
 
 def _train_lc2st_classifiers(
@@ -124,7 +124,9 @@ def _train_lc2st_classifiers(
         u_null,
         permuted_labels,
         num_epochs=num_epochs,
-        batch_size=batch_size
+        batch_size=batch_size,
+        delta=1e-2,
+        patience=100
     )
 
 def _evaluate_lc2st(
@@ -205,7 +207,7 @@ def run_lc2st(
     latent_dim: int = 32,
     n_layers: int = 2,
     num_classifiers: int = 100,
-    n_epochs: int = 1000
+    n_epochs: int = 100
     ) -> LC2STResponse:
     rngs = nnx.Rngs(key)
     dim = d_cal[0].shape[1] + d_cal[1].shape[1]

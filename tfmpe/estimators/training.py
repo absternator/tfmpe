@@ -7,26 +7,23 @@ from typing import Callable, Dict, List, Tuple, Optional
 from math import prod
 
 import jax
-from tqdm import tqdm
 from jax import tree, numpy as jnp
-import optax
 from flax import nnx
 from jaxtyping import Array, PRNGKeyArray, PyTree
-from math import prod
 
 from .tfmpe import TFMPE
 from .proposals import truncated_proposal_sir
-from ..preprocessing.generator import TokenGenerator
 from ..preprocessing.tokens import Tokens
 from ..preprocessing.utils import Independence, Labeller
 from ..preprocessing.combine import combine_tokens
+from ..nn.training import fit_memory_efficient
 
 import dataclasses
 
-def cfm_loss(
+def _cfm_loss(
     tfmpe: TFMPE,
     tokens: Tokens,
-    time: Array,
+    rng: Array,
 ) -> Array:
     """Continuous Flow Matching loss with batched inputs.
 
@@ -55,6 +52,7 @@ def cfm_loss(
 
     # Reshape time for broadcasting: (batch,) -> (batch, 1, 1)
     # theta_data shape: (batch, n_tokens, token_dim)
+    time = jax.random.uniform(rng, (tokens.data.shape[0],))
     time_bc = time[:, None, None]
 
     # Compute flow path interpolation
@@ -84,301 +82,6 @@ def cfm_loss(
     return jnp.mean(
         jnp.square(v_pred - u_target)
     )
-
-def fit_fast(
-    tfmpe: TFMPE,
-    train_tokens: Tokens,
-    val_tokens: Tokens,
-    opt: nnx.Optimizer,
-    n_iter: int,
-    batch_size: int,
-    rng: PRNGKeyArray,
-) -> Tuple[TFMPE, Tuple[Array, Array]]:
-    """Speed-optimized training loop using JIT compilation.
-
-    Uses nnx.scan for fully jittable training loop with batched
-    loss computation.
-
-    Parameters
-    ----------
-    tfmpe : TFMPE
-        TFMPE model to train
-    train_tokens: Tokens
-        Training tokens
-    val_tokens: Tokens
-        Validation tokens
-    opt : nnx.Optimizer
-        NNX optimizer instance already initialized with tfmpe
-    n_iter : int
-        Number of training iterations
-    batch_size : int
-        Number of samples per batch
-    rng : PRNGKeyArray
-        Random number generator key
-
-    Returns
-    -------
-    Tuple[TFMPE, Tuple[Array, Array]]
-        Trained TFMPE instance and tuple of:
-        - training losses shape (n_iter,)
-        - validation losses shape (n_iter,)
-    """
-    n_train = train_tokens.data.shape[0]
-    n_batches = n_train // batch_size
-
-    # Batch body: process single batch
-    def batch_body(carry, batch_data):
-        tfmpe_model, opt_model = carry
-        (
-            batch,
-            batch_rng,
-        ) = batch_data
-
-        # Generate times for this batch
-        batch_rng, key_times = jax.random.split(batch_rng)
-        batch_times = jax.random.uniform(key_times, (batch_size,))
-
-        # Compute loss and gradients
-        def loss_fn(model):
-            return cfm_loss(
-                tfmpe=model,
-                tokens=batch,
-                time=batch_times,
-            )
-
-        loss, grads = nnx.value_and_grad(loss_fn)(tfmpe_model)
-
-        # Update optimizer (updates model in-place)
-        opt_model.update(grads)
-
-        return (tfmpe_model, opt_model), loss
-
-    # Epoch body: process all batches in epoch
-    def epoch_body(carry, epoch_rng):
-        tfmpe_model, opt_model = carry
-
-        # Shuffle training data
-        epoch_rng, perm_key = jax.random.split(epoch_rng)
-        perm = jax.random.permutation(perm_key, n_train)
-
-        shuffled_tokens = tree.map(
-            lambda x: x[perm[:n_batches * batch_size]].reshape(
-                (n_batches, batch_size) + x.shape[1:]
-            ),
-            train_tokens,
-        )
-
-        # Generate RNG keys for each batch
-        epoch_rng, batch_rng = jax.random.split(epoch_rng)
-        batch_rngs = jax.random.split(batch_rng, n_batches)
-
-        # Stack batch data along first dimension for scanning
-        batch_data = (
-            shuffled_tokens,
-            batch_rngs,
-        )
-
-        # Scan over batches
-        (tfmpe_model, opt_model), batch_losses = nnx.scan(
-            batch_body
-        )((tfmpe_model, opt_model), batch_data)
-
-        # Average training loss across batches
-        train_loss = jnp.mean(batch_losses)
-
-        # Compute validation loss
-        epoch_rng, key_times = jax.random.split(epoch_rng)
-        val_size = val_tokens.data.shape[0]
-        val_times = jax.random.uniform(key_times, (val_size,))
-
-        val_loss = cfm_loss(
-            tfmpe=tfmpe_model,
-            tokens=val_tokens,
-            time=val_times,
-        )
-
-        return (tfmpe_model, opt_model), (train_loss, val_loss)
-
-    # Scan over epochs
-    epoch_rngs = jax.random.split(rng, n_iter)
-    (tfmpe, _), losses = nnx.scan(epoch_body)(
-        (tfmpe, opt), epoch_rngs
-    )
-
-    return tfmpe, losses
-
-
-def fit_memory_efficient(
-    tfmpe: TFMPE,
-    train_tokens: Tokens,
-    val_tokens: Tokens,
-    opt: nnx.Optimizer,
-    n_iter: int,
-    batch_size: int,
-    rng: PRNGKeyArray,
-    delta: float = 0.0,
-    patience: int = 0,
-) -> Tuple[TFMPE, Tuple[Array, Array]]:
-    """Memory-efficient training loop for large datasets.
-
-    Uses Python for loops instead of nnx.scan to reduce memory usage
-    at the cost of speed. Each training step is still JIT-compiled.
-
-    Parameters
-    ----------
-    tfmpe : TFMPE
-        TFMPE model to train
-    train_tokens : Tokens
-        Training tokens
-    val_tokens : Tokens
-        Validation tokens
-    opt : nnx.Optimizer
-        NNX optimizer instance already initialized with tfmpe
-    n_iter : int
-        Number of training iterations
-    batch_size : int
-        Number of samples per batch
-    rng : PRNGKeyArray
-        Random number generator key
-    delta : float, optional
-        Minimum improvement in training loss to reset patience counter.
-        Default is 0.0 (any improvement counts).
-    patience : int, optional
-        Number of epochs to wait for improvement before stopping.
-        Set to 0 to disable early stopping. Default is 0.
-
-    Returns
-    -------
-    Tuple[TFMPE, Tuple[Array, Array]]
-        Trained TFMPE instance (with best weights if early stopped) and tuple of:
-        - training losses shape (n_epochs,) where n_epochs <= n_iter
-        - validation losses shape (n_epochs,) where n_epochs <= n_iter
-    """
-    n_train = train_tokens.data.shape[0]
-    n_batches = n_train // batch_size
-
-    # JIT-compiled training step
-    @nnx.jit
-    def train_step(
-        tfmpe_model: TFMPE,
-        opt_model: nnx.Optimizer,
-        batch: Tokens,
-        batch_times: Array,
-    ) -> Array:
-        def loss_fn(model: TFMPE) -> Array:
-            return cfm_loss(
-                tfmpe=model,
-                tokens=batch,
-                time=batch_times,
-            )
-
-        loss, grads = nnx.value_and_grad(loss_fn)(tfmpe_model)
-        opt_model.update(grads)
-        return loss
-
-    # JIT-compiled validation loss
-    @nnx.jit
-    def compute_val_loss(
-        tfmpe_model: TFMPE,
-        val_tokens_batch: Tokens,
-        val_times: Array,
-    ) -> Array:
-        return cfm_loss(
-            tfmpe=tfmpe_model,
-            tokens=val_tokens_batch,
-            time=val_times,
-        )
-
-    # Pre-split RNG keys for all epochs
-    epoch_rngs = jax.random.split(rng, n_iter)
-
-    # Accumulate losses in Python lists
-    train_losses_list: List[Array] = []
-    val_losses_list: List[Array] = []
-
-    # Early stopping state
-    best_train_loss = float('inf')
-    epochs_without_improvement = 0
-    best_state = None
-    early_stopping_enabled = patience > 0
-
-    # Python loop over epochs with progress bar
-    pbar = tqdm(range(n_iter), desc="Training")
-    for epoch in pbar:
-        epoch_rng = epoch_rngs[epoch]
-
-        # Shuffle training data
-        epoch_rng, perm_key = jax.random.split(epoch_rng)
-        perm = jax.random.permutation(perm_key, n_train)
-
-        # Reshape shuffled data for batch processing
-        shuffled_tokens = jax.tree.map(
-            lambda x: x[perm[:n_batches * batch_size]].reshape(
-                (n_batches, batch_size) + x.shape[1:]
-            ),
-            train_tokens,
-        )
-
-        # Generate RNG keys for each batch
-        epoch_rng, batch_rng = jax.random.split(epoch_rng)
-        batch_rngs = jax.random.split(batch_rng, n_batches)
-
-        # Accumulate batch losses for this epoch
-        batch_losses: List[Array] = []
-
-        # Python loop over batches
-        for batch_idx in range(n_batches):
-            # Extract batch data
-            batch = jax.tree.map(
-                lambda x: x[batch_idx],
-                shuffled_tokens,
-            )
-
-            # Generate times for this batch
-            _, key_times = jax.random.split(batch_rngs[batch_idx])
-            batch_times = jax.random.uniform(key_times, (batch_size,))
-
-            # Run JIT-compiled training step
-            loss = train_step(
-                tfmpe, opt, batch, batch_times
-            )
-            batch_losses.append(loss)
-
-        # Average training loss across batches
-        train_loss = jnp.mean(jnp.stack(batch_losses))
-        train_losses_list.append(train_loss)
-
-        # Compute validation loss
-        epoch_rng, key_times = jax.random.split(epoch_rng)
-        val_size = val_tokens.data.shape[0]
-        val_times = jax.random.uniform(key_times, (val_size,))
-
-        val_loss = compute_val_loss(tfmpe, val_tokens, val_times)
-        val_losses_list.append(val_loss)
-
-        # Update progress bar with losses
-        pbar.set_postfix(train_loss=f"{float(train_loss):.4f}", val_loss=f"{float(val_loss):.4f}")
-
-        # Early stopping check
-        if early_stopping_enabled:
-            if best_train_loss - float(train_loss) > delta:
-                # Improvement found
-                best_train_loss = float(train_loss)
-                epochs_without_improvement = 0
-                # Save best model state
-                best_state = nnx.state(tfmpe)
-            else:
-                epochs_without_improvement += 1
-                if epochs_without_improvement >= patience:
-                    # Restore best model and stop
-                    nnx.update(tfmpe, best_state)
-                    break
-
-    # Stack losses into arrays (may be shorter than n_iter if early stopped)
-    train_losses = jnp.stack(train_losses_list)
-    val_losses = jnp.stack(val_losses_list)
-
-    return tfmpe, (train_losses, val_losses)
 
 
 def fit_bottom_up(
@@ -738,9 +441,10 @@ def fit_bottom_up(
         rng, key_fit = jax.random.split(rng)
         print('fit_memory_efficient')
         tfmpe_global, second_losses = fit_memory_efficient(
-            tfmpe=tfmpe_global,
-            train_tokens=all_train_tokens,
-            val_tokens=val_tokens,
+            model=tfmpe_global,
+            train=all_train_tokens,
+            val=val_tokens,
+            loss=_cfm_loss,
             opt=global_opt,
             n_iter=n_iter_per_round,
             batch_size=batch_size,
@@ -886,10 +590,11 @@ def fit_directly(
     tfmpe.train()
     rng, key_fit = jax.random.split(rng)
     tfmpe, losses = fit_memory_efficient(
-        tfmpe=tfmpe,
-        train_tokens=train_tokens,
-        val_tokens=val_tokens,
+        model=tfmpe,
+        train=train_tokens,
+        val=val_tokens,
         opt=opt,
+        loss=_cfm_loss,
         n_iter=n_iter_per_round,
         batch_size=batch_size,
         rng=key_fit,

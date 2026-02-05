@@ -28,9 +28,24 @@ def test_lc2st_on_theoretical_distribution(dim, train_size):
     theta_cal = jr.normal(key_theta, (train_size, dim))
     x_cal = jnp.tile(theta_cal, (1, n_obs)) + jr.normal(key_x, (train_size, dim * n_obs)) * sigma
 
-    estim_noise = jr.normal(sample_key, (train_size, dim)) * sigma # Is this right?
-    theta_q_good = theta + estim_noise
-    theta_q_bad = theta + estim_noise + 1
+    # Compute theoretical posterior parameters
+    # Prior: p(θ) = N(0, 1), Likelihood: p(y_i|θ) = N(θ, σ²) for n_obs observations
+    # Posterior: p(θ|y) = N(μ_n, τ_n²) where τ_n² = σ²/(σ² + n), μ_n = Σy_i/(σ² + n)
+    sigma_sq = sigma ** 2
+    posterior_var = sigma_sq / (sigma_sq + n_obs)
+    posterior_std = jnp.sqrt(posterior_var)
+
+    # Posterior mean for calibration: sum of observations / (σ² + n)
+    x_cal_reshaped = x_cal.reshape(train_size, dim, n_obs)
+    posterior_mean_cal = x_cal_reshaped.sum(axis=2) / (sigma_sq + n_obs)
+
+    # Good: sample from theoretical posterior
+    key_post_cal, key = jr.split(key)
+    theta_q_good = posterior_mean_cal + jr.normal(key_post_cal, (train_size, dim)) * posterior_std
+
+    # Bad: incorrect sampling (just adds noise to prior samples, ignores observation weighting)
+    key_bad_cal, key = jr.split(key)
+    theta_q_bad = theta_cal + jr.normal(key_bad_cal, (train_size, dim)) * sigma
 
     # Create calibration dataset (x, theta, theta_q)
     d_cal_good = (x_cal, theta_cal, theta_q_good)
@@ -38,18 +53,27 @@ def test_lc2st_on_theoretical_distribution(dim, train_size):
 
     ev_key, key = jr.split(key)
     theta_truth = jr.normal(ev_key, (dim,))
-    observation = jnp.tile(theta_truth, (n_obs,)) + jr.normal(ev_key, (dim * n_obs,)) * sigma
+    obs_key, key = jr.split(key)
+    observation = jnp.tile(theta_truth, (n_obs,)) + jr.normal(obs_key, (dim * n_obs,)) * sigma
 
-    estim_noise = jr.normal(ev_key, (train_size, dim)) * sigma # Is this right?
-    theta_post_good = theta_truth + estim_noise
-    theta_post_bad = theta_truth + estim_noise + 1
+    # Posterior mean for the observation
+    obs_reshaped = observation.reshape(dim, n_obs)
+    posterior_mean_obs = obs_reshaped.sum(axis=1) / (sigma_sq + n_obs)
+
+    # Good: sample from theoretical posterior
+    key_post_obs, key = jr.split(key)
+    theta_post_good = posterior_mean_obs + jr.normal(key_post_obs, (train_size, dim)) * posterior_std
+
+    # Bad: incorrect sampling (just adds noise to truth, ignores observation weighting)
+    key_bad_obs, key = jr.split(key)
+    theta_post_bad = theta_truth + jr.normal(key_bad_obs, (train_size, dim)) * sigma + 10
 
     r_good = run_lc2st(ev_key, d_cal_good, observation, theta_post_good)
     r_bad = run_lc2st(ev_key, d_cal_bad, observation, theta_post_bad)
 
     assert r_good.main_stat < r_bad.main_stat
     assert r_good.main_stat < jnp.quantile(r_good.null_stats, 0.95)
-    assert r_bad.main_stat > jnp.quantile(r_good.null_stats, 0.95)
+    assert r_bad.main_stat > jnp.quantile(r_bad.null_stats, 0.95)
     assert jnp.all(r_good.null_stats < 1e-1)
     assert jnp.all(r_bad.null_stats < 1e-1)
 

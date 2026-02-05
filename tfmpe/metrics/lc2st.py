@@ -147,6 +147,8 @@ def _evaluate_lc2st(
         t_mse_val: The calculated MSE test statistic for posterior samples.
         p_value: The p-value for the Local-Classifier 2 Sample Test.
     """
+    main_classifier.eval()
+    null_classifier.eval()
     n_samples = posterior_samples.shape[0]
     n_null = null_classifier.n
     
@@ -171,6 +173,7 @@ def _evaluate_lc2st(
     # Compute null test statistics
     # t̂null_h = (1/n_samples) * sum((d_null_h(observation, theta_i) - 1/2)^2)
     d_null = null_classifier(u_null)  # (n_samples, n_null)
+    print(d_null)
     null_test_statistics = jnp.mean((d_null - 0.5)**2, axis=0)  # (n_null,)
     
     return null_test_statistics, t_mse_val

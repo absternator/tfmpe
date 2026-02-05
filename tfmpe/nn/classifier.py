@@ -7,12 +7,14 @@ class FFLayer(nnx.Module):
 
     activation: Callable
 
-    def __init__(self, dim, activation, rngs=nnx.Rngs(0)):
+    def __init__(self, dim, activation, dropout_rate=0.5, rngs=nnx.Rngs(0)):
         self.linear = nnx.Linear(dim, dim, rngs=rngs)
+        self.dropout = nnx.Dropout(dropout_rate, rngs=rngs)
         self.activation = activation
 
     def __call__(self, x):
         x = self.linear(x)
+        x = self.dropout(x)
         x = self.activation(x)
         return x
 
@@ -83,6 +85,7 @@ class MultiBinaryMLPClassifier(nnx.Module):
         
         # Input shape is (batch_dim, n_classifiers, z_dim)
         # We want each classifier to process all batch samples for its corresponding slice
+        @nnx.split_rngs(splits=self.n)
         @nnx.vmap(in_axes=(0, 1), out_axes=1)
         def call_classifier_on_slice(cls, u_slice):
             return cls(u_slice)

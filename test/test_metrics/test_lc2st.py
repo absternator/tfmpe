@@ -57,13 +57,13 @@ def test_binary_mlp_posterior_space_shape(x_dim, theta_dim, n_layers, batch_size
     )
 
 @pytest.mark.parametrize(
-    "x_dim,theta_dim,d_size,batch_size,latent_dim",
+    "x_dim,theta_dim,d_size,batch_size,latent_dim,n_fold,n_ens",
     [
-        (8, 4, 100, 10, 16),
-        (16, 8, 200, 20, 16)
+        (8, 4, 100, 10, 16, 1, 1),
+        (16, 8, 200, 20, 16, 10, 3)
     ],
 )
-def test__train_lc2st_classifiers_updates_params(x_dim, theta_dim, d_size, batch_size, latent_dim):
+def test__train_lc2st_classifiers_updates_params(x_dim, theta_dim, d_size, batch_size, latent_dim, n_fold, n_ens):
     """
     Test that _train_lc2st_classifiers runs for 1 epoch and updates both main and null classifier parameters.
     Uses (x, theta) and (x, theta_q) pairs for Local-Classifier 2 Sample Test.
@@ -71,9 +71,11 @@ def test__train_lc2st_classifiers_updates_params(x_dim, theta_dim, d_size, batch
     # Setup
     key = jr.PRNGKey(42)
     # Instantiate main classifier for (x, theta) concatenated input
-    main_classifier = BinaryMLPClassifier(
+    main_classifier = MultiFoldBinaryMLPClassifier(
         dim=x_dim + theta_dim,
         n_layers=2,
+        n_fold=n_fold,
+        n=n_ens,
         activation=nnx.relu,
         latent_dim=latent_dim,
         rngs=nnx.Rngs(key),

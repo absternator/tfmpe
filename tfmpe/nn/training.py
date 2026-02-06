@@ -1,7 +1,7 @@
 from jax import numpy as jnp, random as jr, tree
 from flax import nnx
 from jaxtyping import PyTree, Array
-from typing import Tuple, Callable, List
+from typing import Tuple, Callable, List, Optional
 from tqdm import tqdm
 
 def fit_fast(
@@ -125,7 +125,7 @@ def fit_fast(
 def fit_memory_efficient(
     model: nnx.Module,
     train: PyTree,
-    val: PyTree,
+    val: Optional[PyTree],
     opt: nnx.Optimizer,
     loss: Callable[[nnx.Module, PyTree, Array], Array],
     n_iter: int,
@@ -226,14 +226,6 @@ def fit_memory_efficient(
         epoch_rng, perm_key = jr.split(epoch_rng)
         perm = jr.permutation(perm_key, n_train)
 
-        # Reshape shuffled data for batch processing
-        shuffled_tokens = tree.map(
-            lambda x: x[perm[:n_batches * batch_size]].reshape(
-                (n_batches, batch_size) + x.shape[1:]
-            ),
-            train,
-        )
-
         # Generate RNG keys for each batch
         epoch_rng, batch_rng = jr.split(epoch_rng)
         batch_rngs = jr.split(batch_rng, n_batches)
@@ -244,9 +236,11 @@ def fit_memory_efficient(
         # Python loop over batches
         for batch_idx in range(n_batches):
             # Extract batch data
+            start = batch_idx * batch_size
+            end = start + batch_size
             batch = tree.map(
-                lambda x: x[batch_idx],
-                shuffled_tokens,
+                lambda x: x[perm[start:end]],
+                train,
             )
 
             # Run JIT-compiled training step
@@ -263,15 +257,15 @@ def fit_memory_efficient(
         train_losses_list.append(train_loss)
 
         # Compute validation loss
-        epoch_rng, key_times = jr.split(epoch_rng)
-        val_size = tree.leaves(val)[0].shape[0]
-        val_times = jr.uniform(key_times, (val_size,))
+        if val is not None:
+            epoch_rng, val_key = jr.split(epoch_rng)
 
-        val_loss = compute_val_loss(model, val, val_times)
-        val_losses_list.append(val_loss)
+            val_loss = compute_val_loss(model, val, val_key)
+            val_losses_list.append(val_loss)
 
-        # Update progress bar with losses
-        pbar.set_postfix(train_loss=f"{float(train_loss):.4f}", val_loss=f"{float(val_loss):.4f}")
+            # Update progress bar with losses
+            pbar.set_postfix(train_loss=f"{float(train_loss):.4f}", val_loss=f"{float(val_loss):.4f}")
+        pbar.set_postfix(train_loss=f"{float(train_loss):.4f}")
 
         # Early stopping check
         if early_stopping_enabled:
@@ -291,6 +285,9 @@ def fit_memory_efficient(
 
     # Stack losses into arrays (may be shorter than n_iter if early stopped)
     train_losses = jnp.stack(train_losses_list)
-    val_losses = jnp.stack(val_losses_list)
+    if val is not None:
+        val_losses = jnp.stack(val_losses_list)
+    else:
+        val_losses = jnp.array([])
 
     return model, (train_losses, val_losses)

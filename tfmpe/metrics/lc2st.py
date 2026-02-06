@@ -1,5 +1,6 @@
+from functools import partial
 from typing import Tuple
-from jax import random as jr, numpy as jnp, tree
+from jax import random as jr, numpy as jnp, tree, vmap
 from jaxtyping import Array
 from flax import nnx
 import optax
@@ -7,6 +8,7 @@ from ..nn.classifier import (
     Classifier,
     BinaryMLPClassifier,
     MultiBinaryMLPClassifier,
+    MultiFoldBinaryMLPClassifier,
     ce_loss
 )
 
@@ -26,38 +28,29 @@ def _fit_classifier(
     ):
 
     data = {"data": {"u": u, "y": labels}}
-    n_train = int(u.shape[0] * 0.8)
-    train = tree.map(
-        lambda leaf: leaf[:n_train],
-        data
-    )
-    val = tree.map(
-        lambda leaf: leaf[n_train:],
-        data
-    )
     
-    assert n_train % batch_size == 0, f"Batch size ({batch_size}) must divide n_train ({n_train})"
-
     opt = nnx.Optimizer(classifier, optimizer)
 
     return fit_memory_efficient(
         classifier,
-        train=train,
-        val=val,
+        train=data,
+        val=None,
         opt=opt,
         loss=ce_loss,
         n_iter=num_epochs,
         batch_size=batch_size,
         rng=seed,
+        delta=delta,
+        patience=patience
     )
 
 def _train_lc2st_classifiers(
     rng_key: Array,
     d_cal: Tuple[Array, Array, Array], 
-    classifier: BinaryMLPClassifier,
+    classifier: MultiFoldBinaryMLPClassifier,
     null_classifier: MultiBinaryMLPClassifier,
     num_epochs: int,
-    batch_size: int = 100
+    batch_size: int = 100,
 ) -> None:
     """
     Local-Classifier 2 Sample Test – training both main and null classifiers.
@@ -84,6 +77,39 @@ def _train_lc2st_classifiers(
     u_main = jnp.concatenate([u_joint, u_posterior], axis=0)
     labels_main = jnp.concatenate([jnp.zeros(N_cal), jnp.ones(N_cal)], axis=0)
 
+    rng_key, shuffle_key = jr.split(rng_key)
+    shuffled_i = jr.permutation(shuffle_key, N_cal*2)
+    u_main = u_main[shuffled_i]
+    labels_main = labels_main[shuffled_i]
+
+    n_ensemble = classifier.n
+    n_folds = classifier.n_fold
+    dim = u_main.shape[-1]
+    
+    # Implement folds
+    shift = N_cal // n_folds
+    if n_folds > 1:
+        N_cal_main = N_cal - shift
+    else:
+        N_cal_main = N_cal
+
+    @partial(vmap, in_axes=(0, None), out_axes=1)
+    def fold(i, dataset):
+        return jnp.roll(dataset, shift * i, axis=0)[:N_cal_main]
+
+    u_main = fold(jnp.arange(n_folds), u_main)
+    labels_main = fold(jnp.arange(n_folds), labels_main)
+
+    # broadcast to ensembles
+    u_main = jnp.broadcast_to(
+        u_main[:, None, :, :],
+        (N_cal_main, n_ensemble, n_folds, dim)
+    )
+    labels_main = jnp.broadcast_to(
+        labels_main[:, None, :],
+        (N_cal_main, n_ensemble, n_folds)
+    )
+
     rng_key, main_key = jr.split(rng_key)
     _fit_classifier(
         main_key,
@@ -91,7 +117,9 @@ def _train_lc2st_classifiers(
         u_main,
         labels_main,
         num_epochs=num_epochs,
-        batch_size=batch_size
+        batch_size=batch_size,
+        delta=1e-2,
+        patience=100
     )
 
     # Train null classifiers with permuted labels
@@ -132,7 +160,7 @@ def _train_lc2st_classifiers(
 def _evaluate_lc2st(
     observation: Array,
     posterior_samples: Array, 
-    main_classifier: BinaryMLPClassifier,
+    main_classifier: MultiFoldBinaryMLPClassifier,
     null_classifier: MultiBinaryMLPClassifier,
 ) -> Tuple[Array, Array]:
     """
@@ -160,10 +188,17 @@ def _evaluate_lc2st(
         (n_samples, observation.shape[0])
     )
     u_main = jnp.concatenate([observation_broadcast, posterior_samples], axis=-1)
-    
+    dim = u_main.shape[-1]
+
+    # Broadcast u_main to n_ensembles, n_fold
+    u_main_ens = jnp.broadcast_to(
+        u_main[:, None, None, :],
+        (n_samples, main_classifier.n, main_classifier.n_fold, dim)
+    )
+
     # Compute main test statistic
     # t̂MSE = (1/n_samples) * sum((d_main(observation, theta_i) - 1/2)^2)
-    d_main = main_classifier(u_main)
+    d_main = main_classifier(u_main_ens)
     t_mse_val = jnp.mean((d_main - 0.5)**2)
     
     # Create 3D inputs for null classifiers
@@ -175,7 +210,6 @@ def _evaluate_lc2st(
     # Compute null test statistics
     # t̂null_h = (1/n_samples) * sum((d_null_h(observation, theta_i) - 1/2)^2)
     d_null = null_classifier(u_null)  # (n_samples, n_null)
-    print(d_null)
     null_test_statistics = jnp.mean((d_null - 0.5)**2, axis=0)  # (n_null,)
     
     return null_test_statistics, t_mse_val
@@ -206,14 +240,18 @@ def run_lc2st(
     post: Array,
     latent_dim: int = 32,
     n_layers: int = 2,
-    num_classifiers: int = 100,
-    n_epochs: int = 100
+    num_folds: int = 10,
+    num_ensemble: int = 10,
+    num_null: int = 100,
+    n_epochs: int = 100,
     ) -> LC2STResponse:
     rngs = nnx.Rngs(key)
     dim = d_cal[0].shape[1] + d_cal[1].shape[1]
-    main = BinaryMLPClassifier(
+    main = MultiFoldBinaryMLPClassifier(
         dim=dim,
         latent_dim = latent_dim,
+        n=num_ensemble,
+        n_fold=num_folds,
         n_layers=n_layers,
         activation=nnx.relu,
         rngs=rngs,
@@ -224,7 +262,7 @@ def run_lc2st(
         latent_dim=latent_dim,
         n_layers=n_layers,
         activation=nnx.relu,
-        n=num_classifiers,
+        n=num_null,
         rngs=rngs,
     )
 

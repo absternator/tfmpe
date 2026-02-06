@@ -121,7 +121,7 @@ class MultiFoldBinaryMLPClassifier(nnx.Module):
         self.n_fold = n_fold
 
     def __call__(self, u):
-        assert u.ndim == 4, f"MultiFoldBinaryMLPClassifier expects 3D input, got {u.ndim}D with shape {u.shape}"
+        assert u.ndim == 4, f"MultiFoldBinaryMLPClassifier expects 4D input, got {u.ndim}D with shape {u.shape}"
         assert u.shape[1] == self.n, f"Second dimension must match number of classifiers ({self.n}), got shape {u.shape}"
         assert u.shape[2] == self.n_fold, f"Third dimension must match number of folds ({self.n_fold}), got shape {u.shape}"
         

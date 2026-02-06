@@ -92,7 +92,50 @@ class MultiBinaryMLPClassifier(nnx.Module):
         
         return call_classifier_on_slice(self.classifiers, u)
 
-Classifier = MultiBinaryMLPClassifier | BinaryMLPClassifier
+class MultiFoldBinaryMLPClassifier(nnx.Module):
+
+    def __init__(
+        self,
+        dim: int,
+        latent_dim: int,
+        n_layers: int,
+        activation: Callable,
+        n: int,
+        n_fold: int,
+        rngs=nnx.Rngs(0)
+        ):
+        """
+        dim: int the latent dimension
+        n_layers: int number of layers
+        activation: Callable activation function
+        n: int number of classifiers to map over
+        rngs: nnx.Rngs
+        """
+        @nnx.split_rngs(splits=n)
+        @nnx.vmap
+        def create_classifier(rngs):
+            return BinaryMLPClassifier(dim, latent_dim, n_layers, activation, rngs=rngs)
+
+        self.classifiers = create_classifier(rngs)
+        self.n = n
+        self.n_fold = n_fold
+
+    def __call__(self, u):
+        assert u.ndim == 4, f"MultiFoldBinaryMLPClassifier expects 3D input, got {u.ndim}D with shape {u.shape}"
+        assert u.shape[1] == self.n, f"Second dimension must match number of classifiers ({self.n}), got shape {u.shape}"
+        assert u.shape[2] == self.n_fold, f"Third dimension must match number of folds ({self.n_fold}), got shape {u.shape}"
+        
+        # Input shape is (batch_dim, n_classifiers, z_dim)
+        # We want each classifier to process all batch samples for its corresponding slice
+        @nnx.split_rngs(splits=self.n)
+        @nnx.vmap(in_axes=(0, 1), out_axes=1)
+        @nnx.vmap(in_axes=(None, 1), out_axes=1)
+        def call_classifier_on_slice(cls, u_slice):
+            return cls(u_slice)
+        
+        return call_classifier_on_slice(self.classifiers, u)
+
+Classifier = MultiBinaryMLPClassifier | BinaryMLPClassifier | MultiFoldBinaryMLPClassifier
 
 def ce_loss(
     model: Classifier,

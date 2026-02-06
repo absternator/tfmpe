@@ -2,10 +2,14 @@ import pytest
 from jax import numpy as jnp, random as jr, tree
 import flax.nnx as nnx
 from tfmpe.metrics.lc2st import (
-    BinaryMLPClassifier,
-    MultiBinaryMLPClassifier,
     _train_lc2st_classifiers,
     _evaluate_lc2st
+)
+
+from tfmpe.nn.classifier import (
+    BinaryMLPClassifier,
+    MultiBinaryMLPClassifier,
+    MultiFoldBinaryMLPClassifier,
 )
 
 @pytest.mark.parametrize(
@@ -122,6 +126,50 @@ def test__train_lc2st_classifiers_updates_params(x_dim, theta_dim, d_size, batch
         not jnp.allclose(b, a) for b, a in zip(leaves_before, leaves_after)
     )
     assert null_params_changed, "Expected null classifier parameters to update after training"
+
+@pytest.mark.parametrize(
+    "x_dim,theta_dim,n,n_fold,Nv,latent_dim",
+    [
+        (8, 4, 3, 5, 10, 16),
+        (16, 8, 5, 10, 20, 16),
+    ],
+)
+def test_multi_fold_classifier_4d_input_shape(x_dim, theta_dim, n, n_fold, Nv, latent_dim):
+    """
+    Test that MultiBinaryMLPClassifier handles 4D input correctly.
+    When input shape is (Nv, n_classifiers, n_folds, x_dim + theta_dim), output should be 
+    (Nv, n_classifiers).
+    """
+    # Initialize classifier
+    cls = MultiFoldBinaryMLPClassifier(
+        dim=x_dim + theta_dim,
+        n_layers=2,
+        activation=nnx.relu,
+        n=n,
+        n_fold=n_fold,
+        latent_dim=latent_dim,
+        rngs=nnx.Rngs(0)
+    )
+    
+    # Create 3D input: (batch_dim, n_classifiers, n_folds, x_dim + theta_dim)
+    key = jr.PRNGKey(42)
+    u_eval_3d = jr.normal(key, shape=(Nv, n, n_fold, x_dim + theta_dim))
+    
+    # Forward pass
+    prob = cls(u_eval_3d)
+    
+    # Verify output shape is (Nv, n_classifiers)
+    expected_shape = (Nv, n, n_fold)
+    assert prob.shape == expected_shape, (
+        f"Expected output shape {expected_shape}, got {prob.shape}. "
+        f"Input shape was {u_eval_3d.shape}"
+    )
+    
+    # Verify output values are probabilities (between 0 and 1)
+    assert jnp.all(prob >= 0) and jnp.all(prob <= 1), (
+        "Output should be probabilities between 0 and 1"
+    )
+
 
 @pytest.mark.parametrize(
     "x_dim,theta_dim,n,Nv,latent_dim",

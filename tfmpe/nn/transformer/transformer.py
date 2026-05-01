@@ -127,7 +127,6 @@ class Transformer(nnx.Module):
         # Embed tokens
         x = self.embedding(tokens, time)
 
-        # Apply encoder blocks sequentially via scan
         if tokens.padding_mask is not None:
             if self.config.attention == 'cudnn':
                 # Pass (batch,) seq lengths — varlen flash attention, no dense mask
@@ -135,9 +134,7 @@ class Transformer(nnx.Module):
             else:
                 # Compact key-padding mask (B, 1, 1, L); XLA broadcasts internally
                 mask = tokens.padding_mask[:, None, None, :]
-                print(nnx.make_causal_mask(x, dtype=mask.dtype))
 
-            print("mask shape", mask.shape)
         else:
             mask = None
 

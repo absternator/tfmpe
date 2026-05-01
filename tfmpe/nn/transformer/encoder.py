@@ -26,7 +26,7 @@ def cudnn_attention(
     (batch, 1, q_len, kv_len) for the standard path.
     Discards Flax-specific kwargs (dropout_rng, dropout_rate, etc.).
     """
-    if mask is not None and mask.ndim == 1:
+    if mask is not None:
         # Varlen flash attention: seq_lengths avoids any dense mask
         return jax.nn.dot_product_attention(
             query, key, value,
@@ -34,8 +34,6 @@ def cudnn_attention(
             key_value_seq_lengths=mask,
             implementation="cudnn",
         )
-    if mask is not None:
-        mask = mask.astype(jnp.bool_)
     return jax.nn.dot_product_attention(
         query, key, value, mask=mask, implementation="cudnn"
     )

@@ -71,10 +71,11 @@ class TestTransformerForwardPass:
 
     def test_forward_pass_output_shape(
         self,
-        simple_tokens: Tokens,
+        large_tokens: Tokens,
     ) -> None:
         """Test forward pass output shape matches input param
         shape."""
+        print("token shape", large_tokens.data.shape)
         config = TransformerConfig(
             latent_dim=64,
             n_encoder=2,
@@ -83,13 +84,14 @@ class TestTransformerForwardPass:
             label_dim=16,
             index_out_dim=32,
             dropout=0.1,
+            max_groups=1000,
         )
 
         rngs = nnx.Rngs(0)
 
         transformer = Transformer(
             config=config,
-            tokens=simple_tokens,
+            tokens=large_tokens,
             rngs=rngs,
         )
 
@@ -98,7 +100,7 @@ class TestTransformerForwardPass:
 
         # Forward pass using __call__
         output = transformer(
-            tokens=simple_tokens,
+            tokens=large_tokens,
             time=time,
         )
 

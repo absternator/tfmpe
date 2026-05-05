@@ -1,5 +1,6 @@
 from jax import numpy as jnp, random as jr, tree
 from flax import nnx
+import jax
 from jaxtyping import PyTree, Array
 from typing import Tuple, Callable, List, Optional, Any, TypeVar
 from tqdm import tqdm
@@ -135,6 +136,7 @@ def fit_memory_efficient(
     rng: Array,
     delta: float = 0.0,
     patience: int = 0,
+    mesh_axes: Tuple[str, str] = ('data', 'model'),
 ) -> Tuple[M, Tuple[Array, Array]]:
     """Memory-efficient training loop for large datasets.
 
@@ -173,6 +175,7 @@ def fit_memory_efficient(
     """
     n_train = tree.leaves(train)[0].shape[0]
     n_batches = n_train // batch_size
+    print(f"Starting training -- n_train: {n_train}, n_batches: {n_batches}, n_iter: {n_iter}")
 
     # JIT-compiled training step
     @nnx.jit
@@ -241,10 +244,9 @@ def fit_memory_efficient(
             start = batch_idx * batch_size
             end = start + batch_size
             batch = tree.map(
-                lambda x: x[perm[start:end]],
+                lambda x: jax.device_put(x[perm[start:end]], jax.P(mesh_axes[0],)),
                 train,
             )
-
             # Run JIT-compiled training step
             batch_loss = train_step(
                 model,

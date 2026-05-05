@@ -1,11 +1,55 @@
 """Configuration for transformer architecture."""
 
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Callable
 from typing import Literal
 
 import jax.numpy as jnp
 from flax import nnx
+from flax.typing import Sharding
+
+class ShardMode(Enum):
+    FSDP = "data"
+    TP = "model"
+
+
+
+@dataclass(slots=True, frozen=True)
+class ShardingConfig:
+    data: Sharding
+    attn_kernel: Sharding
+    attn_bias: Sharding
+    attn_qk_activation: Sharding
+    fc1_kernel: Sharding
+    fc1_bias: Sharding
+    fc2_kernel: Sharding
+    fc2_bias: Sharding
+    activation: Sharding
+    norm: Sharding
+    emb_kernel: Sharding
+
+    @staticmethod
+    def no_sharding():
+        return ShardingConfig.default(False, False)
+
+    @staticmethod
+    def default(use_fsdp: bool, use_tp: bool):
+        fsdp = ShardMode.FSDP.value if use_fsdp else None
+        tp = ShardMode.TP.value if use_tp else None
+        return ShardingConfig(
+            data=(fsdp,),
+            attn_kernel=(tp, fsdp),
+            attn_bias=(tp,),
+            attn_qk_activation=(fsdp, tp),
+            fc1_kernel=(fsdp, tp),
+            fc1_bias=(tp,),
+            fc2_kernel=(tp, fsdp),
+            fc2_bias=(tp,),
+            activation=(fsdp, None, tp),
+            norm=(tp,),
+            emb_kernel=(None, tp),
+        )
 
 
 @dataclass
@@ -58,6 +102,7 @@ class TransformerConfig:
     activation: Callable = field(default_factory=lambda: nnx.relu)
     ops_dtype: jnp.dtype = jnp.bfloat16
     sensitive_ops_dtype: jnp.dtype = jnp.bfloat16
+    sharding_config: ShardingConfig = field(default_factory=ShardingConfig.no_sharding)
 
     def __post_init__(self) -> None:
         """Validate configuration after initialization.

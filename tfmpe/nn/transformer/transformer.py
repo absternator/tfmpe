@@ -82,6 +82,7 @@ class Transformer(nnx.Module):
             group_dim=config.group_dim,
             max_groups=config.max_groups,
             ops_dtype=config.ops_dtype,
+            sharding_config=config.sharding_config,
         )
 
         # Create encoder blocks via vmap
@@ -125,7 +126,7 @@ class Transformer(nnx.Module):
             latent_dim)
         """
         # Embed tokens
-        x = self.embedding(tokens, time)
+        x = self.embedding(tokens, time, shd=self.config.sharding_config.data)
 
         if tokens.padding_mask is not None:
             if self.config.attention == 'cudnn':

@@ -256,8 +256,8 @@ def fit_bottom_up(
             delta=1e-3
         )
         train_loss_local, val_loss_local = first_losses
-        print("train_loss_local", train_loss_local)
-        print("val_loss_local", val_loss_local)
+        print("train_loss_local shape", train_loss_local.shape)
+        print("val_loss_local shape", val_loss_local.shape)
 
         # Extract globals and expand to n=n_groups
         if f_in_fn is not None:
@@ -328,13 +328,15 @@ def fit_bottom_up(
             sample_ndims=1,
             functional_inputs=f_in_reshaped,
         )
-
+        print("y_template shape", {k: v.shape for k, v in y_template.items()})
+        print("single_theta_n shape", {k: v.shape for k, v in single_theta_n.items()})
         print('sampling y_n')
 
         y_n = tfmpe_local.sample_posterior_batched(
             tokens,
             batch_size=sample_batch_size
         )
+        print("y_n data shape", y_n.data.shape)
 
         # Create training tokens for second fit
         theta_n = {**theta_global, **theta_local}
@@ -361,6 +363,7 @@ def fit_bottom_up(
                 like_train_tokens,
                 global_train_tokens
             )
+        print("global_train_tokens data shape", global_train_tokens.data.shape)
 
         # Train global posterior
         # Create validation tokens for second fit
@@ -390,7 +393,8 @@ def fit_bottom_up(
         # Second fit_fast (back to training mode)
         tfmpe_global.train()
         rng, key_fit = jax.random.split(rng)
-        print('fit_memory_efficient')
+        print('fit_memory_efficient to GLOBAL POSTERIOR')
+        print("global_train_tokens data shape", global_train_tokens.data.shape)
         tfmpe_global, second_losses = fit_memory_efficient(
             model=tfmpe_global,
             train=global_train_tokens,

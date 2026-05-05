@@ -6,10 +6,11 @@ import pytest
 from flax import nnx
 
 from tfmpe.estimators.tfmpe import TFMPE, NormalDistribution
-from tfmpe.estimators.training import _cfm_loss
+from tfmpe.estimators.training import cfm_loss as _cfm_loss
 from tfmpe.nn.training import fit_fast, fit_memory_efficient
+from tfmpe.nn.transformer.config import ShardMode
 from tfmpe.preprocessing.tokens import Tokens
-from tfmpe.nn.transformer import Transformer, TransformerConfig
+from tfmpe.nn.transformer import Transformer, TransformerConfig, ShardingConfig
 from jaxtyping import Array
 
 def create_hierarchical_gaussian_data(
@@ -117,7 +118,6 @@ def tfmpe_instance(training_data: Tokens) -> TFMPE:
         n_ff=1,
         label_dim=2
     )
-
     rngs = nnx.Rngs(
         params=jax.random.PRNGKey(0),
         dropout=jax.random.PRNGKey(1),
@@ -137,6 +137,40 @@ def tfmpe_instance(training_data: Tokens) -> TFMPE:
         ode_kwargs={'rtol': 1e-3, 'atol': 1e-3},
     )
 
+@pytest.fixture
+def make_tfmpe_instance(training_data: Tokens):
+    def make_instance() -> TFMPE:
+        config = TransformerConfig(
+                latent_dim=64,
+                n_encoder=2,
+                n_heads=4,
+                n_ff=2,
+                label_dim=16,
+                index_out_dim=32,
+                dropout=0.1,
+                max_positions=2000,
+                sharding_config=ShardingConfig.default(True, True),
+            )
+
+        rngs = nnx.Rngs(
+            params=jax.random.PRNGKey(0),
+            dropout=jax.random.PRNGKey(1),
+        )
+        transformer = Transformer(
+            config=config,
+            tokens=training_data,
+            rngs=rngs,
+        )
+
+        base_dist = NormalDistribution(rngs=rngs)
+
+        return TFMPE(
+            vf_network=transformer,
+            base_dist=base_dist,
+            solver=diffrax.Dopri5(),
+            ode_kwargs={'rtol': 1e-3, 'atol': 1e-3},
+        )
+    return make_instance
 
 class TestE2ETrainingFast:
     """Test fit_fast() speed-optimized training on E2E problem."""
@@ -289,6 +323,61 @@ class TestE2ETrainingMemoryEfficient:
         assert len(losses) == 2
         assert losses[0].shape[0] <= 5
 
+        # Check losses are finite
+        assert jnp.all(jnp.isfinite(losses[0])), (
+            "Losses contain NaN or Inf"
+        )
+
+        assert isinstance(trained_tfmpe, TFMPE)
+
+    # @pytest.mark.slow
+    def test_mesh_fit_efficient_trains_successfully(
+        self, make_tfmpe_instance, training_data, validation_data
+    ):
+        """Test fit_memory_efficient() trains without errors.
+
+        Given:
+        - TFMPE instance
+        - TokenGenerator for batches
+        - Validation data
+
+        When:
+        - Call fit_memory_efficient() for 5 iterations
+
+        Then:
+        - Training completes without errors
+        - Returned losses have shape (5, 2) or fewer
+        - Both train and val losses are finite
+        """
+        Auto = jax.sharding.AxisType.Auto
+        Explicit = jax.sharding.AxisType.Explicit
+        mesh = jax.make_mesh((2, 2), (ShardMode.FSDP.value, ShardMode.TP.value), (Explicit, Explicit))
+        jax.set_mesh(mesh) # TODO: maybe use NamedSharding instead?
+        assert nnx.using_eager_sharding()
+
+        tfmpe_instance = make_tfmpe_instance()
+        optimizer = optax.adam(learning_rate=1e-3)
+        opt = nnx.Optimizer(tfmpe_instance, optimizer, wrt=nnx.Param)
+        rng = jax.random.PRNGKey(42)
+
+        trained_tfmpe, losses = fit_memory_efficient(
+            model=tfmpe_instance,
+            train=training_data,
+            val=validation_data,
+            opt=opt,
+            loss=_cfm_loss,
+            n_iter=5,
+            rng=rng,
+            batch_size=2,
+            patience=10,
+            mesh_axes=(ShardMode.FSDP.value, ShardMode.TP.value),
+        )
+
+        # Check losses shape
+        assert len(losses) == 2
+        assert losses[0].shape[0] <= 5
+
+        print("Train losses:", losses[0])
         # Check losses are finite
         assert jnp.all(jnp.isfinite(losses[0])), (
             "Losses contain NaN or Inf"

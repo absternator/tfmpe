@@ -1,10 +1,15 @@
 """Embedding layers for transformer architecture."""
 
 from jax import numpy as jnp
-from jax import random
+from jax import random, P
 from flax import nnx
+from flax.nnx.nn.linear import default_bias_init, default_embed_init, default_kernel_init
+from functools import partial
+from flax.typing import Sharding
+from . import ShardingConfig
 from jaxtyping import Array
 from ...preprocessing.tokens import Tokens
+import jax
 
 
 class GaussianFourierEmbedding(nnx.Module):
@@ -91,6 +96,7 @@ class Embedding(nnx.Module):
         max_positions: int,
         latent_dim: int,
         rngs: nnx.Rngs,
+        sharding_config: ShardingConfig,
         f_in_in_dim: int = 0,
         f_in_out_dim: int = 0,
         group_dim: int = 0,
@@ -128,12 +134,13 @@ class Embedding(nnx.Module):
             Maximum number of groups for group id embedding.
             Default is 128.
         """
-
+        embed_init = partial(default_embed_init, out_sharding=P(*sharding_config.emb_kernel))
         self.embedding = nnx.Embed(
             n_labels,
             features=label_dim,
             dtype=ops_dtype,
             rngs=rngs,
+            embedding_init=embed_init
         )
 
         self.pos_emb = nnx.Embed(
@@ -141,6 +148,7 @@ class Embedding(nnx.Module):
             features=pos_dim,
             dtype=ops_dtype,
             rngs=rngs,
+            embedding_init=embed_init,
         )
 
         self.group_dim = group_dim
@@ -150,6 +158,7 @@ class Embedding(nnx.Module):
                 features=group_dim,
                 dtype=ops_dtype,
                 rngs=rngs,
+                embedding_init=embed_init,
             )
 
         if f_in_in_dim > 0:
@@ -167,12 +176,14 @@ class Embedding(nnx.Module):
             latent_dim,
             dtype=ops_dtype,
             rngs=rngs,
-        )
+            kernel_init=partial(default_kernel_init, out_sharding=P(*sharding_config.fc1_kernel)),
+            bias_init=partial(default_bias_init, out_sharding=P(*sharding_config.fc1_bias)))
 
     def __call__(
         self,
         tokens: Tokens,
-        time: Array
+        time: Array,
+        shd: Sharding = (None, None),
     ) -> Array:
         """Embed token data.
 
@@ -194,7 +205,7 @@ class Embedding(nnx.Module):
         functional_inputs = tokens.functional_inputs
 
         # Embed labels
-        labels_emb = self.embedding(labels)
+        labels_emb = self.embedding(labels, out_sharding=P(*shd))
 
         # Extract sample and token shapes
         sample_shape = tokens.sample_shape
@@ -209,10 +220,11 @@ class Embedding(nnx.Module):
         time_expanded = jnp.broadcast_to(
             jnp.atleast_1d(time)[..., None, None],
             sample_shape + (n_tokens, 1),
+            out_sharding=P(*shd)
         )
 
         # Embed positions (integer indices)
-        pos_emb = self.pos_emb(tokens.position.astype(jnp.int32))
+        pos_emb = self.pos_emb(tokens.position.astype(jnp.int32), out_sharding=P(*shd))
 
         # Build concatenation
         parts = [
@@ -225,7 +237,7 @@ class Embedding(nnx.Module):
         # Embed group_id (integer indices)
         if self.group_dim > 0:
             parts.append(
-                self.group_emb(tokens.group_id.astype(jnp.int32))
+                self.group_emb(tokens.group_id.astype(jnp.int32), out_sharding=P(*shd))
             )
 
         if functional_inputs is not None:

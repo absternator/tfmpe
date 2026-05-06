@@ -5,6 +5,7 @@ from jaxtyping import PyTree, Array
 from typing import Tuple, Callable, List, Optional, Any, TypeVar
 from tqdm import tqdm
 
+
 M = TypeVar('M', bound=nnx.Module)
 
 def fit_fast(
@@ -191,7 +192,6 @@ def fit_memory_efficient(
                 batch,
                 rng_key,
             )
-
         batch_loss, grads = nnx.value_and_grad(model_loss)(model)
         opt_model.update(model, grads)
         return batch_loss
@@ -263,8 +263,8 @@ def fit_memory_efficient(
         # Compute validation loss
         if val is not None:
             epoch_rng, val_key = jr.split(epoch_rng)
-
-            val_loss = compute_val_loss(model, val, val_key)
+            val_sharded = tree.map(lambda x: jax.device_put(x, jax.P(mesh_axes[0],)), val)
+            val_loss = compute_val_loss(model, val_sharded, val_key)
             val_losses_list.append(val_loss)
 
             # Update progress bar with losses

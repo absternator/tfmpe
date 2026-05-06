@@ -21,12 +21,12 @@
             "args": [
                 "test/test_nn/test_training.py",
                 "-k", "test_mesh",
-                "-s"
+                "-s",
+                "-vv"
             ],
             "env": {
-                "JAX_DISABLE_JIT": "true",
-                // "PYTHONHOME": "",
-                // "PYTHONPATH": "/home/anmol/code/sbibm/.venv/bin/python"
+                // "JAX_DISABLE_JIT": "true",
+                "UV_MANAGED_PYTHON": "true"
             },
             "console": "integratedTerminal",
             "cwd": "${workspaceFolder}",

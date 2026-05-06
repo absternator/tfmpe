@@ -5,9 +5,11 @@ import jax.numpy as jnp
 from jaxtyping import Array
 from flax import nnx
 
-from .config import TransformerConfig
+from .config import TransformerConfig, to_spec
 from .embedding import Embedding
 from .encoder import EncoderBlock
+from functools import partial
+from flax.nnx.nn.linear import default_kernel_init
 from ...preprocessing.tokens import Tokens
 
 
@@ -90,7 +92,7 @@ class Transformer(nnx.Module):
         @nnx.vmap(in_axes=(0,), out_axes=0)
         def create_encoder_block(rngs: nnx.Rngs) -> EncoderBlock:
             """Create a single encoder block."""
-            return EncoderBlock(config=config, rngs=rngs)
+            return EncoderBlock(config=config, rngs=rngs, sharding_config=config.sharding_config)
 
         self.encoder_blocks = create_encoder_block(rngs)
 
@@ -100,6 +102,7 @@ class Transformer(nnx.Module):
             self.value_dim,
             dtype=config.ops_dtype,
             rngs=rngs,
+            kernel_init=partial(default_kernel_init, out_sharding=to_spec(config.sharding_config.fc1_bias)),
         )
 
     def encode(
@@ -153,6 +156,7 @@ class Transformer(nnx.Module):
                 x,
                 mask=mask,
                 deterministic=deterministic,
+                sharding_config=self.config.sharding_config,
             )
             return x
 
@@ -196,5 +200,5 @@ class Transformer(nnx.Module):
             time=time,
             deterministic=deterministic,
         )
-
-        return self.output_linear(output)
+        output = self.output_linear(output, out_sharding=to_spec(self.config.sharding_config.fc1_kernel))
+        return output

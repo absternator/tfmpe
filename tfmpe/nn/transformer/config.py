@@ -5,9 +5,19 @@ from enum import Enum
 from typing import Callable
 from typing import Literal
 
+import jax
 import jax.numpy as jnp
 from flax import nnx
 from flax.typing import Sharding
+
+
+def to_spec(sharding: Sharding):
+    """Return None for all-None sharding tuples, P(*sharding) otherwise.
+
+    JAX rejects any PartitionSpec (even P(None, None)) without an active
+    mesh context, so callers must pass None when no sharding is desired.
+    """
+    return None if all(x is None for x in sharding) else jax.P(*sharding)
 
 class ShardMode(Enum):
     FSDP = "data"
@@ -28,6 +38,9 @@ class ShardingConfig:
     activation: Sharding
     norm: Sharding
     emb_kernel: Sharding
+    attn_out: Sharding
+    fc_out_kernel: Sharding
+    fc_out_bias: Sharding
 
     @staticmethod
     def no_sharding():
@@ -42,10 +55,13 @@ class ShardingConfig:
             attn_kernel=(tp, fsdp),
             attn_bias=(tp,),
             attn_qk_activation=(fsdp, tp),
+            attn_out=(fsdp, None, tp, None),
             fc1_kernel=(fsdp, tp),
             fc1_bias=(tp,),
             fc2_kernel=(tp, fsdp),
             fc2_bias=(tp,),
+            fc_out_kernel=(None, tp),
+            fc_out_bias=(None, tp),
             activation=(fsdp, None, tp),
             norm=(tp,),
             emb_kernel=(None, tp),

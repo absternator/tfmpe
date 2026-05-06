@@ -1,12 +1,13 @@
 """Embedding layers for transformer architecture."""
 
 from jax import numpy as jnp
-from jax import random, P
+from jax import random
 from flax import nnx
 from flax.nnx.nn.linear import default_bias_init, default_embed_init, default_kernel_init
 from functools import partial
 from flax.typing import Sharding
 from . import ShardingConfig
+from .config import to_spec
 from jaxtyping import Array
 from ...preprocessing.tokens import Tokens
 import jax
@@ -134,7 +135,7 @@ class Embedding(nnx.Module):
             Maximum number of groups for group id embedding.
             Default is 128.
         """
-        embed_init = partial(default_embed_init, out_sharding=P(*sharding_config.emb_kernel))
+        embed_init = partial(default_embed_init, out_sharding=to_spec(sharding_config.emb_kernel))
         self.embedding = nnx.Embed(
             n_labels,
             features=label_dim,
@@ -176,8 +177,8 @@ class Embedding(nnx.Module):
             latent_dim,
             dtype=ops_dtype,
             rngs=rngs,
-            kernel_init=partial(default_kernel_init, out_sharding=P(*sharding_config.fc1_kernel)),
-            bias_init=partial(default_bias_init, out_sharding=P(*sharding_config.fc1_bias)))
+            kernel_init=partial(default_kernel_init, out_sharding=to_spec(sharding_config.fc1_kernel)),
+            bias_init=partial(default_bias_init, out_sharding=to_spec(sharding_config.fc1_bias)))
 
     def __call__(
         self,
@@ -205,7 +206,7 @@ class Embedding(nnx.Module):
         functional_inputs = tokens.functional_inputs
 
         # Embed labels
-        labels_emb = self.embedding(labels, out_sharding=P(*shd))
+        labels_emb = self.embedding(labels, out_sharding=to_spec(shd))
 
         # Extract sample and token shapes
         sample_shape = tokens.sample_shape
@@ -220,11 +221,11 @@ class Embedding(nnx.Module):
         time_expanded = jnp.broadcast_to(
             jnp.atleast_1d(time)[..., None, None],
             sample_shape + (n_tokens, 1),
-            out_sharding=P(*shd)
+            out_sharding=to_spec(shd)
         )
 
         # Embed positions (integer indices)
-        pos_emb = self.pos_emb(tokens.position.astype(jnp.int32), out_sharding=P(*shd))
+        pos_emb = self.pos_emb(tokens.position.astype(jnp.int32), out_sharding=to_spec(shd))
 
         # Build concatenation
         parts = [
@@ -237,7 +238,7 @@ class Embedding(nnx.Module):
         # Embed group_id (integer indices)
         if self.group_dim > 0:
             parts.append(
-                self.group_emb(tokens.group_id.astype(jnp.int32), out_sharding=P(*shd))
+                self.group_emb(tokens.group_id.astype(jnp.int32), out_sharding=to_spec(shd))
             )
 
         if functional_inputs is not None:
@@ -248,4 +249,4 @@ class Embedding(nnx.Module):
         x = jnp.concatenate(parts, axis=-1)
 
         # Apply linear projection
-        return self.linear(x)
+        return self.linear(x,)

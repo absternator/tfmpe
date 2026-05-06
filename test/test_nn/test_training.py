@@ -105,7 +105,7 @@ def validation_data() -> Tokens:
         rng=rng,
         n_groups=10,
         n_obs=20,
-        n_samples=3,
+        n_samples=4,
     )
 
 @pytest.fixture

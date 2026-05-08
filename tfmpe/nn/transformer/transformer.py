@@ -102,7 +102,7 @@ class Transformer(nnx.Module):
             self.value_dim,
             dtype=config.ops_dtype,
             rngs=rngs,
-            kernel_init=partial(default_kernel_init, out_sharding=to_spec(config.sharding_config.fc1_bias)),
+            kernel_init=partial(default_kernel_init, out_sharding=to_spec(config.sharding_config.data)),
         )
 
     def encode(

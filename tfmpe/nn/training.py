@@ -4,7 +4,8 @@ import jax
 from jaxtyping import PyTree, Array
 from typing import Tuple, Callable, List, Optional, Any, TypeVar
 from tqdm import tqdm
-
+from flax.typing import Sharding
+from .transformer.config import to_spec
 
 M = TypeVar('M', bound=nnx.Module)
 
@@ -137,7 +138,7 @@ def fit_memory_efficient(
     rng: Array,
     delta: float = 0.0,
     patience: int = 0,
-    mesh_axes: Tuple[str, str] = ('data', 'model'),
+    sharding: Sharding = (None,),
 ) -> Tuple[M, Tuple[Array, Array]]:
     """Memory-efficient training loop for large datasets.
 
@@ -244,7 +245,7 @@ def fit_memory_efficient(
             start = batch_idx * batch_size
             end = start + batch_size
             batch = tree.map(
-                lambda x: jax.device_put(x[perm[start:end]], jax.P(mesh_axes[0],)),
+                lambda x: jax.device_put(x[perm[start:end]], to_spec(sharding)),
                 train,
             )
             # Run JIT-compiled training step
@@ -263,7 +264,7 @@ def fit_memory_efficient(
         # Compute validation loss
         if val is not None:
             epoch_rng, val_key = jr.split(epoch_rng)
-            val_sharded = tree.map(lambda x: jax.device_put(x, jax.P(mesh_axes[0],)), val)
+            val_sharded = tree.map(lambda x: jax.device_put(x, to_spec(sharding)), val)
             val_loss = compute_val_loss(model, val_sharded, val_key)
             val_losses_list.append(val_loss)
 
@@ -272,18 +273,19 @@ def fit_memory_efficient(
 
             # Early stopping check
             if early_stopping_enabled:
-                if best_val_loss - float(val_loss) > delta:
+                val_loss_scalar = float(val_loss)
+                if best_val_loss - val_loss_scalar > delta:
                     # Improvement found
-                    best_val_loss = float(val_loss)
+                    best_val_loss = val_loss_scalar
                     epochs_without_improvement = 0
                     # Save best model state (deep copy since nnx.state returns live view)
-                    best_state = tree.map(jnp.copy, nnx.state(model))
+                    best_state = jax.device_get(nnx.state(model))
                 else:
                     epochs_without_improvement += 1
                     if epochs_without_improvement >= patience:
                         # Restore best model and stop
                         assert best_state is not None
-                        nnx.update(model, best_state)
+                        nnx.update(model, jax.tree.map(jnp.array, best_state))
                         break
         else:
             pbar.set_postfix(train_loss=f"{float(train_loss):.4f}")

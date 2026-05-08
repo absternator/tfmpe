@@ -19,52 +19,42 @@ def to_spec(sharding: Sharding):
     """
     return None if all(x is None for x in sharding) else jax.P(*sharding)
 
-class ShardMode(Enum):
-    FSDP = "data"
-    TP = "model"
-
-
-
 @dataclass(slots=True, frozen=True)
 class ShardingConfig:
     data: Sharding
     attn_kernel: Sharding
     attn_bias: Sharding
-    attn_qk_activation: Sharding
     fc1_kernel: Sharding
     fc1_bias: Sharding
-    fc2_kernel: Sharding
-    fc2_bias: Sharding
     activation: Sharding
     norm: Sharding
     emb_kernel: Sharding
     attn_out: Sharding
-    fc_out_kernel: Sharding
-    fc_out_bias: Sharding
+    embedding: Sharding
+    fsdp_axis_name: str | None
+    tensor_parallel_axis_name: str | None
 
     @staticmethod
     def no_sharding():
-        return ShardingConfig.default(False, False)
+        return ShardingConfig.default(None, None)
 
     @staticmethod
-    def default(use_fsdp: bool, use_tp: bool):
-        fsdp = ShardMode.FSDP.value if use_fsdp else None
-        tp = ShardMode.TP.value if use_tp else None
+    def default(fsdp_axis_name: str | None = None, tensor_parallel_axis_name: str | None = None):
+        fsdp = fsdp_axis_name
+        tp = tensor_parallel_axis_name
         return ShardingConfig(
             data=(fsdp,),
             attn_kernel=(tp, fsdp),
             attn_bias=(tp,),
-            attn_qk_activation=(fsdp, tp),
             attn_out=(fsdp, None, tp, None),
             fc1_kernel=(fsdp, tp),
             fc1_bias=(tp,),
-            fc2_kernel=(tp, fsdp),
-            fc2_bias=(tp,),
-            fc_out_kernel=(None, tp),
-            fc_out_bias=(None, tp),
             activation=(fsdp, None, tp),
             norm=(tp,),
             emb_kernel=(None, tp),
+            embedding=(None, None, tp),
+            fsdp_axis_name=fsdp,
+            tensor_parallel_axis_name=tp,
         )
 
 

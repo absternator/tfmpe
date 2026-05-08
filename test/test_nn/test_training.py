@@ -8,10 +8,10 @@ from flax import nnx
 from tfmpe.estimators.tfmpe import TFMPE, NormalDistribution
 from tfmpe.estimators.training import cfm_loss as _cfm_loss
 from tfmpe.nn.training import fit_fast, fit_memory_efficient
-from tfmpe.nn.transformer.config import ShardMode
 from tfmpe.preprocessing.tokens import Tokens
 from tfmpe.nn.transformer import Transformer, TransformerConfig, ShardingConfig
 from jaxtyping import Array
+from time import time
 
 def create_hierarchical_gaussian_data(
     rng: Array,
@@ -149,7 +149,7 @@ def make_tfmpe_instance(training_data: Tokens):
                 index_out_dim=32,
                 dropout=0.1,
                 max_positions=2000,
-                sharding_config=ShardingConfig.default(True, True),
+                sharding_config=ShardingConfig.default('data', 'model'),
             )
 
         rngs = nnx.Rngs(
@@ -307,6 +307,7 @@ class TestE2ETrainingMemoryEfficient:
         opt = nnx.Optimizer(tfmpe_instance, optimizer, wrt=nnx.Param)
         rng = jax.random.PRNGKey(42)
 
+
         trained_tfmpe, losses = fit_memory_efficient(
             model=tfmpe_instance,
             train=training_data,
@@ -349,9 +350,9 @@ class TestE2ETrainingMemoryEfficient:
         - Returned losses have shape (5, 2) or fewer
         - Both train and val losses are finite
         """
-        Auto = jax.sharding.AxisType.Auto
         Explicit = jax.sharding.AxisType.Explicit
-        mesh = jax.make_mesh((2, 2), (ShardMode.FSDP.value, ShardMode.TP.value), (Explicit, Explicit))
+        mesh_names = ('data', 'model')
+        mesh = jax.make_mesh((2, 2), mesh_names, (Explicit, Explicit))
         jax.set_mesh(mesh) # TODO: maybe use NamedSharding instead?
         assert nnx.using_eager_sharding()
 
@@ -360,6 +361,7 @@ class TestE2ETrainingMemoryEfficient:
         opt = nnx.Optimizer(tfmpe_instance, optimizer, wrt=nnx.Param)
         rng = jax.random.PRNGKey(42)
 
+        start = time()
         trained_tfmpe, losses = fit_memory_efficient(
             model=tfmpe_instance,
             train=training_data,
@@ -370,14 +372,14 @@ class TestE2ETrainingMemoryEfficient:
             rng=rng,
             batch_size=2,
             patience=10,
-            mesh_axes=(ShardMode.FSDP.value, ShardMode.TP.value),
+            sharding=(mesh_names[0],),
         )
+        print(f"fit_memory_efficient completed in {time() - start:.2f} seconds")
 
         # Check losses shape
         assert len(losses) == 2
         assert losses[0].shape[0] <= 5
 
-        print("Train losses:", losses[0])
         # Check losses are finite
         assert jnp.all(jnp.isfinite(losses[0])), (
             "Losses contain NaN or Inf"

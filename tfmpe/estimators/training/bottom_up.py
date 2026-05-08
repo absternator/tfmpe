@@ -6,6 +6,7 @@ from math import prod
 import jax
 from jax import tree, numpy as jnp
 from flax import nnx
+from flax.typing import Sharding
 from jaxtyping import Array, PRNGKeyArray, PyTree
 
 from ..tfmpe import TFMPE
@@ -41,7 +42,8 @@ def fit_bottom_up(
     f_in_args: list=[],
     f_in_args_global: list=[],
     epsilon: float = 1e-3,
-    sample_batch_size: int = 1000
+    sample_batch_size: int = 1000,
+    data_sharding: Sharding = (None,)
 ) -> Tuple[TFMPE, List[Tuple[Array, Array, Array, Array]]]:
     """Multi-round bottom-up training algorithm.
 
@@ -253,7 +255,8 @@ def fit_bottom_up(
             batch_size=batch_size,
             rng=key_fit,
             patience=100,
-            delta=1e-3
+            delta=1e-3,
+            sharding=data_sharding
         )
         train_loss_local, val_loss_local = first_losses
         print("train_loss_local shape", train_loss_local.shape)
@@ -405,7 +408,8 @@ def fit_bottom_up(
             batch_size=batch_size,
             rng=key_fit,
             patience=100,
-            delta=1e-3
+            delta=1e-3,
+            sharding=data_sharding
         )
         train_loss_global, val_loss_global = second_losses
 

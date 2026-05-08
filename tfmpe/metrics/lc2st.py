@@ -131,14 +131,9 @@ def _train_lc2st_classifiers(
 
     # Create 3D input for null classifiers: (batch_size, n_classifiers, feature_dim)
     u_null_base = jnp.concatenate([u_joint, u_posterior], axis=0)  # (2*N_cal, feature_dim)
-    print("Printing shapes for debugging:")
-    print(f"u_null_base shape: {u_null_base.shape}")
-    print(f"n_null: {n_null}")
-    print("2*N_cal:", 2*N_cal)
     u_null = jnp.broadcast_to(
-        u_null_base[None, :, :],
-        (n_null, 2*N_cal, u_null_base.shape[-1])
-    ).transpose(1, 0, 2)  # (2*N_cal, n_classifiers, feature_dim)
+        u_null_base[:, None, :],
+        (2*N_cal, n_null, u_null_base.shape[-1])) # (2*N_cal, n_classifiers, feature_dim)
 
     # Generate different permuted labels for each null classifier
     base_labels = jnp.concatenate([jnp.zeros(N_cal), jnp.ones(N_cal)], axis=0)

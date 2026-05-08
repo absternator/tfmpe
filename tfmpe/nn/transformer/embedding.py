@@ -80,7 +80,7 @@ class Embedding(nnx.Module):
 
     Attributes
     ----------
-    embedding : nnx.Embed
+    embedding : nnx.Embedc
         Label embedding layer
     linear : nnx.Linear
         Linear projection to latent dimension

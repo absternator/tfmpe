@@ -40,7 +40,7 @@ def cudnn_attention(
             implementation="cudnn",
         )
     return jax.nn.dot_product_attention(
-        query, key, value, mask=mask, implementation="cudnn"
+        query, key, value, implementation="cudnn"
     )
 
 class FFLayer(nnx.Module):
@@ -354,7 +354,7 @@ class ShardedMultiHeadAttention(nnx.MultiHeadAttention):
       module=self if sow_weights else None,
     )
 
-    x = jax.reshard(x, to_spec(shard_config.attn_out))
+    x = jax.device_put(x, to_spec(shard_config.attn_out))
     out = self.out(x, out_sharding=to_spec(shard_config.activation))
     return out
 

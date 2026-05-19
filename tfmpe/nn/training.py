@@ -223,72 +223,82 @@ def fit_memory_efficient(
     best_state = None
     early_stopping_enabled = patience > 0 and val is not None
 
+    train_sharded = tree.map(lambda x: jax.device_put(x, to_spec(sharding)), train)
     # Python loop over epochs with progress bar
     pbar = tqdm(range(n_iter), desc="Training")
     for epoch in pbar:
-        epoch_rng = epoch_rngs[epoch]
+        with jax.profiler.StepTraceAnnotation("train_epoch", step_num=epoch):
+            epoch_rng = epoch_rngs[epoch]
 
-        # Shuffle training data
-        epoch_rng, perm_key = jr.split(epoch_rng)
-        perm = jr.permutation(perm_key, n_train)
+            # Shuffle training data
+            epoch_rng, perm_key = jr.split(epoch_rng)
+            perm = jr.permutation(perm_key, n_train)
 
-        # Generate RNG keys for each batch
-        epoch_rng, batch_rng = jr.split(epoch_rng)
-        batch_rngs = jr.split(batch_rng, n_batches)
+            # Generate RNG keys for each batch
+            epoch_rng, batch_rng = jr.split(epoch_rng)
+            batch_rngs = jr.split(batch_rng, n_batches)
 
-        # Accumulate batch losses for this epoch
-        batch_losses: List[Array] = []
+            # Accumulate batch losses for this epoch
+            batch_losses: List[Array] = []
 
-        # Python loop over batches
-        for batch_idx in range(n_batches):
-            # Extract batch data
-            start = batch_idx * batch_size
-            end = start + batch_size
-            batch = tree.map(
-                lambda x: jax.device_put(x[perm[start:end]], to_spec(sharding)),
-                train,
-            )
-            # Run JIT-compiled training step
-            batch_loss = train_step(
-                model,
-                opt,
-                batch,
-                batch_rngs[batch_idx]
-            )
-            batch_losses.append(batch_loss)
 
-        # Average training loss across batches
-        train_loss = jnp.mean(jnp.stack(batch_losses))
-        train_losses_list.append(train_loss)
+            # Python loop over batches
+            for batch_idx in range(n_batches):
+                # Extract batch data
+                start = batch_idx * batch_size
+                end = start + batch_size
+                batch = tree.map(
+                    lambda x: x.at[perm[start:end]].get(out_sharding=to_spec(sharding)),
+                    train_sharded,
+                )
+                # Run JIT-compiled training step
+                batch_loss = train_step(
+                    model,
+                    opt,
+                    batch,
+                    batch_rngs[batch_idx]
+                )
+                batch_losses.append(batch_loss)
+                batch_loss.block_until_ready()  # Ensure loss is computed before next batch
 
-        # Compute validation loss
-        if val is not None:
-            epoch_rng, val_key = jr.split(epoch_rng)
-            val_sharded = tree.map(lambda x: jax.device_put(x, to_spec(sharding)), val)
-            val_loss = compute_val_loss(model, val_sharded, val_key)
-            val_losses_list.append(val_loss)
+            # Average training loss across batches
+            train_loss = jnp.mean(jnp.stack(batch_losses))
+            train_losses_list.append(train_loss)
 
-            # Update progress bar with losses
-            pbar.set_postfix(train_loss=f"{float(train_loss):.4f}", val_loss=f"{float(val_loss):.4f}")
+            # Compute validation loss
+            if val is not None:
+                epoch_rng, val_key = jr.split(epoch_rng)
+                val_sharded = tree.map(lambda x: jax.device_put(x, to_spec(sharding)), val)
+                val_loss = compute_val_loss(model, val_sharded, val_key)
+                val_losses_list.append(val_loss)
 
-            # Early stopping check
-            if early_stopping_enabled:
-                val_loss_scalar = float(val_loss)
-                if best_val_loss - val_loss_scalar > delta:
-                    # Improvement found
-                    best_val_loss = val_loss_scalar
-                    epochs_without_improvement = 0
-                    # Save best model state (deep copy since nnx.state returns live view)
-                    best_state = jax.device_get(nnx.state(model))
-                else:
-                    epochs_without_improvement += 1
-                    if epochs_without_improvement >= patience:
-                        # Restore best model and stop
-                        assert best_state is not None
-                        nnx.update(model, jax.tree.map(jnp.array, best_state))
-                        break
-        else:
-            pbar.set_postfix(train_loss=f"{float(train_loss):.4f}")
+                # Update progress bar with losses
+                pbar.set_postfix(train_loss=f"{float(train_loss):.4f}", val_loss=f"{float(val_loss):.4f}")
+
+                # Early stopping check
+                if early_stopping_enabled:
+                    val_loss_scalar = float(val_loss)
+                    if best_val_loss - val_loss_scalar > delta:
+                        # Improvement found
+                        best_val_loss = val_loss_scalar
+                        epochs_without_improvement = 0
+                        # Save best model state (deep copy since nnx.state returns live view)
+                        best_state = jax.device_get(nnx.state(model))
+                    else:
+                        epochs_without_improvement += 1
+                        if epochs_without_improvement >= patience:
+                            # Restore best model and stop
+                            assert best_state is not None
+                            nnx.update(model, jax.tree.map(jnp.array, best_state))
+                            break
+            else:
+                pbar.set_postfix(train_loss=f"{float(train_loss):.4f}")
+
+            # block epoch losses to ensure they are computed before next epoch
+            train_loss.block_until_ready()
+            if val is not None:
+                val_loss.block_until_ready()
+
 
     # Stack losses into arrays (may be shorter than n_iter if early stopped)
     train_losses = jnp.stack(train_losses_list)

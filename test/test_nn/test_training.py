@@ -94,7 +94,7 @@ def training_data() -> Tokens:
         rng=rng,
         n_groups=10,
         n_obs=20,
-        n_samples=10,
+        n_samples=60,
     )
 
 @pytest.fixture
@@ -105,7 +105,7 @@ def validation_data() -> Tokens:
         rng=rng,
         n_groups=10,
         n_obs=20,
-        n_samples=4,
+        n_samples=20,
     )
 
 @pytest.fixture
@@ -139,17 +139,17 @@ def tfmpe_instance(training_data: Tokens) -> TFMPE:
 
 @pytest.fixture
 def make_tfmpe_instance(training_data: Tokens):
-    def make_instance() -> TFMPE:
+    def make_instance(mesh_names: tuple[str, ...]) -> TFMPE:
         config = TransformerConfig(
                 latent_dim=64,
                 n_encoder=2,
                 n_heads=4,
                 n_ff=2,
-                label_dim=16,
+                label_dim=18,
                 index_out_dim=32,
                 dropout=0.1,
                 max_positions=2000,
-                sharding_config=ShardingConfig.default('data', 'model'),
+                sharding_config=ShardingConfig.default(*mesh_names),
             )
 
         rngs = nnx.Rngs(
@@ -206,7 +206,7 @@ class TestE2ETrainingFast:
             loss=_cfm_loss,
             opt=opt,
             n_iter=5,
-            batch_size=5,
+            batch_size=10,
             rng=rng,
         )
 
@@ -351,29 +351,37 @@ class TestE2ETrainingMemoryEfficient:
         - Both train and val losses are finite
         """
         Explicit = jax.sharding.AxisType.Explicit
-        mesh_names = ('data', 'model')
-        mesh = jax.make_mesh((2, 2), mesh_names, (Explicit, Explicit))
+        mesh_names = ('data',)
+        mesh_dims = len(mesh_names)
+        mesh = jax.make_mesh((4, ), mesh_names, mesh_dims * (Explicit,))
         jax.set_mesh(mesh) # TODO: maybe use NamedSharding instead?
         assert nnx.using_eager_sharding()
 
-        tfmpe_instance = make_tfmpe_instance()
+        tfmpe_instance = make_tfmpe_instance(mesh_names)
         optimizer = optax.adam(learning_rate=1e-3)
         opt = nnx.Optimizer(tfmpe_instance, optimizer, wrt=nnx.Param)
         rng = jax.random.PRNGKey(42)
 
+        print("training_data shape", training_data.data.shape)
+        print("validation_data shape", validation_data.data.shape)
         start = time()
-        trained_tfmpe, losses = fit_memory_efficient(
-            model=tfmpe_instance,
-            train=training_data,
-            val=validation_data,
-            opt=opt,
-            loss=_cfm_loss,
-            n_iter=5,
-            rng=rng,
-            batch_size=2,
-            patience=10,
-            sharding=(mesh_names[0],),
-        )
+        jax.profiler.start_trace("/tmp/jax-trace")
+
+        with jax.profiler.TraceAnnotation("fit_memory_efficient"):
+            trained_tfmpe, losses = fit_memory_efficient(
+                model=tfmpe_instance,
+                train=training_data,
+                val=validation_data,
+                opt=opt,
+                loss=_cfm_loss,
+                n_iter=5,
+                rng=rng,
+                batch_size=8,
+                patience=10,
+                sharding=(mesh_names[0],),
+            )
+            jax.block_until_ready(losses)
+        jax.profiler.stop_trace()
         print(f"fit_memory_efficient completed in {time() - start:.2f} seconds")
 
         # Check losses shape

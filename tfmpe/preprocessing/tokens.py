@@ -64,6 +64,7 @@ class Tokens:
     padding_mask: Optional[Array]
     functional_inputs: Optional[Array]
     group_id: Array
+    total_tokens: int
 
     @property
     def sample_ndims(self) -> int:
@@ -246,6 +247,10 @@ class Tokens:
         total_tokens = flat_data.shape[sample_ndims]
         sample_shape = flat_data.shape[:sample_ndims]
 
+        print("flat data", flat_data.shape)
+        print("total tokens", total_tokens)
+        print("sample shape", sample_shape)
+
         # Generate labels using Labeller
         labels_1d = labeller.label(slices)
         broadcast_shape = sample_shape + (total_tokens,)
@@ -262,7 +267,7 @@ class Tokens:
                 slices,
                 sample_ndims=sample_ndims
             )
-            
+
         # Compute within-group position and group_id
         position_parts = []
         group_id_parts = []
@@ -332,7 +337,6 @@ class Tokens:
                 func_inputs_flat = jnp.pad(
                     func_inputs_flat, pad_fi, constant_values=0
                 )
-
         tokens = cls(
             data=flat_data,
             labels=labels,
@@ -341,7 +345,8 @@ class Tokens:
             padding_mask=padding_mask,
             functional_inputs=func_inputs_flat,
             group_id=group_id,
-            partition_idx=partition_idx
+            partition_idx=partition_idx,
+            total_tokens=total_tokens
         )
 
         # Capture original token count for decoder to strip padding
@@ -386,7 +391,10 @@ class Tokens:
             self.functional_inputs,
             self.group_id,
         )
-        aux_data = {"partition_idx": self.partition_idx}
+        aux_data = {
+            "partition_idx": self.partition_idx,
+            "total_tokens": self.total_tokens,
+        }
         return (children, aux_data)
 
     @classmethod
@@ -427,5 +435,6 @@ class Tokens:
             padding_mask=padding_mask,
             functional_inputs=functional_inputs,
             group_id=group_id,
-            partition_idx=aux_data["partition_idx"]
+            partition_idx=aux_data["partition_idx"],
+            total_tokens=aux_data["total_tokens"],
         )

@@ -11,7 +11,7 @@ from tfmpe.nn.training import fit_fast, fit_memory_efficient
 from tfmpe.preprocessing.tokens import Tokens
 from tfmpe.nn.transformer import Transformer, TransformerConfig, ShardingConfig
 from jaxtyping import Array
-from time import time
+import time
 
 def create_hierarchical_gaussian_data(
     rng: Array,
@@ -94,7 +94,7 @@ def training_data() -> Tokens:
         rng=rng,
         n_groups=10,
         n_obs=20,
-        n_samples=60,
+        n_samples=64,
     )
 
 @pytest.fixture
@@ -105,7 +105,7 @@ def validation_data() -> Tokens:
         rng=rng,
         n_groups=10,
         n_obs=20,
-        n_samples=20,
+        n_samples=16,
     )
 
 @pytest.fixture
@@ -364,7 +364,7 @@ class TestE2ETrainingMemoryEfficient:
 
         print("training_data shape", training_data.data.shape)
         print("validation_data shape", validation_data.data.shape)
-        start = time()
+        start = time.perf_counter()
         jax.profiler.start_trace("/tmp/jax-trace")
 
         with jax.profiler.TraceAnnotation("fit_memory_efficient"):
@@ -374,7 +374,7 @@ class TestE2ETrainingMemoryEfficient:
                 val=validation_data,
                 opt=opt,
                 loss=_cfm_loss,
-                n_iter=5,
+                n_iter=10,
                 rng=rng,
                 batch_size=8,
                 patience=10,
@@ -382,11 +382,11 @@ class TestE2ETrainingMemoryEfficient:
             )
             jax.block_until_ready(losses)
         jax.profiler.stop_trace()
-        print(f"fit_memory_efficient completed in {time() - start:.2f} seconds")
+        print(f"fit_memory_efficient took {time.perf_counter() - start:.2f} seconds")
 
         # Check losses shape
         assert len(losses) == 2
-        assert losses[0].shape[0] <= 5
+        assert losses[0].shape[0] <= 10
 
         # Check losses are finite
         assert jnp.all(jnp.isfinite(losses[0])), (

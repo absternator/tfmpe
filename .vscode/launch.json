@@ -25,7 +25,27 @@
                 "-vv"
             ],
             "env": {
-                // "JAX_DISABLE_JIT": "true",
+                "JAX_DISABLE_JIT": "true",
+                "UV_MANAGED_PYTHON": "true"
+            },
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": false
+        },
+            {
+            "name": "Pytest: combine testing",
+            "type": "debugpy",
+            "request": "launch",
+            "python": "/home/anmol/code/sbibm/.venv/bin/python",
+            "module": "pytest",
+            "args": [
+                "test/test_preprocessing/test_combine.py",
+                "-k", "test_combine_padding_mask_set",
+                "-s",
+                "-vv"
+            ],
+            "env": {
+                "JAX_DISABLE_JIT": "true",
                 "UV_MANAGED_PYTHON": "true"
             },
             "console": "integratedTerminal",
